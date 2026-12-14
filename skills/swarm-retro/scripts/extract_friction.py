@@ -7,16 +7,54 @@ from pathlib import Path
 
 UUID_RE = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I)
 SIGNAL_RE = re.compile(r"\b(P1|FAIL|BLOCKED|REJECT|REWORK|TIMEOUT|TIMED OUT)\b|打回|熔断|阻断|超时", re.I)
-EXIT_RE = re.compile(r"Command exited with code (\d+)")
-DEFAULT_BRAIN_DIRS = tuple(Path.home() / ".gemini" / d / "brain" for d in ("antigravity", "antigravity-cli", "antigravity-ide"))
+NEGATED_SIGNAL_RE = re.compile(
+    r"(?:零|无|没有|未发现|0\s*条?)\s*阻断(?:项|问题)?"
+    r"|阻断项(?:\s*[（(]P1[）)])?\s*[:：\n]\s*无"
+    r"|\"blockers\"\s*:\s*\[\s*\]",
+    re.I,
+)
+READ_FILE_RE = re.compile(r"(?:^|\n)(?:Showing lines \d+-\d+ of \d+|Partial read \(lines \d+-\d+ of \d+\))")
+EXIT_RE = re.compile(r"Command exited with code (\d+)|\[FAIL \(exit (\d+)\)\]")
+BATCH_FAIL_RE = re.compile(r"\bChecks:\s*\d+/\d+\s+passed,\s*[1-9]\d*\s+failed\b")
+BRAIN_SUBDIRS = ("antigravity", "antigravity-cli", "antigravity-ide")
 
-def find_transcript(conv_id: str, brain_root: Path | None) -> Path | None:
-    """Locate transcript.jsonl for a conversation under brain_root or defaults."""
-    for root in ([brain_root] if brain_root else DEFAULT_BRAIN_DIRS):
+
+def _candidate_brain_dirs(brain_root: Path | None, home: Path | None = None) -> list[Path]:
+    """Build ordered candidate brain roots across default and multi-profile AGY installs."""
+    if brain_root:
+        return [brain_root]
+    candidates: list[Path] = []
+    env_root = os.environ.get("ANTIGRAVITY_BRAIN_ROOT", "").strip()
+    if env_root:
+        candidates.append(Path(env_root).expanduser())
+    for parent in Path(__file__).resolve().parents:
+        if parent.name == ".gemini":
+            candidates.extend(parent / d / "brain" for d in BRAIN_SUBDIRS)
+            break
+    base_home = home or Path.home()
+    candidates.extend(base_home / ".gemini" / d / "brain" for d in BRAIN_SUBDIRS)
+    profiles_dir = base_home / ".agy-profiles"
+    if profiles_dir.is_dir():
+        for prof in sorted(profiles_dir.iterdir()):
+            if prof.is_dir():
+                candidates.extend(prof / ".gemini" / d / "brain" for d in BRAIN_SUBDIRS)
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for item in candidates:
+        if item not in seen:
+            seen.add(item)
+            unique.append(item)
+    return unique
+
+
+def find_transcript(conv_id: str, brain_root: Path | None, home: Path | None = None) -> Path | None:
+    """Locate transcript.jsonl for a conversation under brain_root or discovered profile dirs."""
+    for root in _candidate_brain_dirs(brain_root, home=home):
         p = root / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
         if p.is_file():
             return p
     return None
+
 
 def scan_transcript(path: Path, conv_id: str, limit: int) -> tuple[list[dict], set[str]]:
     """Extract error, nonzero-exit, and review-signal entries plus referenced UUIDs."""
@@ -32,17 +70,25 @@ def scan_transcript(path: Path, conv_id: str, limit: int) -> tuple[list[dict], s
         content = str(obj.get("content") or "")
         if "extract_friction.py" in content or '"child_ids":' in content:
             continue
+        entry_type = obj.get("type")
+        is_read_file_output = entry_type == "GENERIC" and bool(READ_FILE_RE.search(content[:240]))
         exit_code, error = obj.get("exit_code"), str(obj.get("error") or "").strip()
-        if exit_code is None and (m := EXIT_RE.search(content)):
-            exit_code = int(m.group(1))
+        if exit_code is None and not is_read_file_output and (m := EXIT_RE.search(content)):
+            exit_code = int(m.group(1) or m.group(2))
         status = str(obj.get("status") or "").upper()
-        kind = ("tool_error" if error else
-                "nonzero_exit" if isinstance(exit_code, int) and exit_code != 0 else
-                f"status_{status.lower()}" if status and status not in ("DONE", "OK") else
-                "review_or_rework_signal" if obj.get("type") in ("GENERIC", "PLANNER_RESPONSE") and SIGNAL_RE.search(content) else None)
+        cleaned = "" if is_read_file_output else NEGATED_SIGNAL_RE.sub("", content)
+        kind = (
+            "tool_error" if error else
+            "nonzero_exit" if isinstance(exit_code, int) and exit_code != 0 else
+            "batch_check_failed" if (not is_read_file_output and BATCH_FAIL_RE.search(content)) else
+            f"status_{status.lower()}" if status and status not in ("DONE", "OK") else
+            "review_or_rework_signal" if (entry_type in ("GENERIC", "PLANNER_RESPONSE") and not is_read_file_output and SIGNAL_RE.search(cleaned)) else
+            None
+        )
         if kind:
             events.append({"conv_id": conv_id, "step": obj.get("step_index"), "kind": kind, "exit_code": exit_code, "error": error[:160], "snippet": " ".join(content.split())[:220]})
     return (events[-limit:] if limit > 0 else []), refs
+
 
 def main() -> int:
     """CLI entrypoint for scanning main and referenced child transcripts."""
@@ -73,6 +119,7 @@ def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0
+
 
 if __name__ == "__main__":
     raise SystemExit(main())

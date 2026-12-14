@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -71,6 +72,71 @@ class ExtractFrictionTests(unittest.TestCase):
                 (swarm_child, "nonzero_exit"),
                 (subagent_child, "review_or_rework_signal"),
             })
+
+    def test_filters_read_file_and_negated_noise_while_catching_batch_failures(self) -> None:
+        main_id = "55555555-5555-4555-8555-555555555555"
+        with tempfile.TemporaryDirectory() as td:
+            brain = Path(td)
+            _write_transcript(brain, main_id, [
+                {
+                    "step_index": 1,
+                    "type": "GENERIC",
+                    "content": "Created At: 2026-12-15\nCompleted At: 2026-12-15\nShowing lines 1-40 of 40\n1: 阻断 FAIL P1 BLOCKED",
+                },
+                {
+                    "step_index": 2,
+                    "type": "GENERIC",
+                    "content": "Created At: 2026-12-15\nPartial read (lines 1-20 of 50)\nCommand exited with code 2",
+                },
+                {
+                    "step_index": 3,
+                    "type": "PLANNER_RESPONSE",
+                    "content": "独立盲审通过，零阻断问题，预检无阻断项，blockers 为空。",
+                },
+                {
+                    "step_index": 4,
+                    "type": "GENERIC",
+                    "content": "Created At: 2026-12-15\nChecks: 9/10 passed, 1 failed (wall: 500ms)",
+                },
+                {
+                    "step_index": 5,
+                    "type": "GENERIC",
+                    "content": "Checks: 1/2 passed, 1 failed\n## [FAIL (exit 2)] smoke_scan_devloop",
+                },
+            ])
+            proc = _run_py(EXTRACT_SCRIPT, "--conversation-id", main_id, "--brain-root", str(brain))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["event_count"], 2, data)
+            by_step = {ev["step"]: (ev["kind"], ev["exit_code"]) for ev in data["events"]}
+            self.assertEqual(by_step, {
+                4: ("batch_check_failed", None),
+                5: ("nonzero_exit", 2),
+            })
+
+    def test_discovers_multi_profile_brain_root_automatically(self) -> None:
+        conv_id = "66666666-6666-4666-8666-666666666666"
+        with tempfile.TemporaryDirectory() as td:
+            fake_home = Path(td)
+            prof_brain = fake_home / ".agy-profiles" / "2" / ".gemini" / "antigravity-cli" / "brain"
+            _write_transcript(prof_brain, conv_id, [
+                {"step_index": 1, "type": "COMMAND", "exit_code": 2, "content": "gate failed"},
+            ])
+            env = {**os.environ, "HOME": str(fake_home)}
+            env.pop("ANTIGRAVITY_BRAIN_ROOT", None)
+            proc = subprocess.run(
+                [sys.executable, str(EXTRACT_SCRIPT), "--conversation-id", conv_id],
+                cwd=str(REPO_ROOT),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertEqual(Path(data["brain_root"]), prof_brain)
+            self.assertEqual(data["event_count"], 1)
 
 
 class ScanDevloopTests(unittest.TestCase):
