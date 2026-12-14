@@ -339,6 +339,205 @@ class VerifySopTests(unittest.TestCase):
             self.assertIn("PLACEHOLDER_REMAINING", codes)
             self.assertIn("SECRET_OR_LOCAL_PATH", codes)
 
+    def test_check_passes_minimal_three_core_sections(self) -> None:
+        minimal_doc = (
+            "# VERIFICATION.md\n\n"
+            "## 快速机械门禁\n\n"
+            "```bash\n"
+            "python3 -m unittest discover -s tests -v\n"
+            "```\n\n"
+            "## 核心业务冒烟与交互路径\n"
+            "- 运行 `python3 cli.py --help` 确认返回 0。\n\n"
+            "## 项目专属高风险不变量\n"
+            "- 幂等重试不得重复扣款。\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            doc = Path(td) / "VERIFICATION.md"
+            doc.write_text(minimal_doc, encoding="utf-8")
+            proc = _run_py(VERIFY_SOP_SCRIPT, "check", "--file", str(doc))
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["status"], "PASSED")
+            self.assertEqual(data["issues"], [])
+
+    def test_check_blocks_empty_or_comment_only_gate_code_block(self) -> None:
+        base_tail = (
+            "\n## 核心业务冒烟与交互路径\n- 执行冒烟命令。\n\n"
+            "## 项目专属高风险不变量\n- 状态不可回退。\n"
+        )
+        cases = [
+            "# VERIFICATION.md\n\n## 快速机械门禁\n\n```bash\n```\n" + base_tail,
+            "# VERIFICATION.md\n\n## 快速机械门禁\n\n```bash\n# run tests here\n// second comment\n```\n" + base_tail,
+        ]
+        for content in cases:
+            with tempfile.TemporaryDirectory() as td:
+                doc = Path(td) / "VERIFICATION.md"
+                doc.write_text(content, encoding="utf-8")
+                proc = _run_py(VERIFY_SOP_SCRIPT, "check", "--file", str(doc))
+                self.assertEqual(proc.returncode, 2, proc.stdout)
+                data = json.loads(proc.stdout)
+                codes = {item["code"] for item in data["issues"]}
+                self.assertIn("EMPTY_GATE_CODE_BLOCK", codes)
+                for item in data["issues"]:
+                    self.assertTrue(item.get("fix"))
+
+        valid_with_comment = (
+            "# VERIFICATION.md\n\n## 快速机械门禁\n\n```bash\n# local tests\npython3 -m unittest\n```\n"
+            + base_tail
+        )
+        with tempfile.TemporaryDirectory() as td:
+            doc = Path(td) / "VERIFICATION.md"
+            doc.write_text(valid_with_comment, encoding="utf-8")
+            proc = _run_py(VERIFY_SOP_SCRIPT, "check", "--file", str(doc))
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_check_blocks_root_local_path(self) -> None:
+        fake_root = "/root" + "/workspace/secret-project"
+        bad_doc = (
+            "# VERIFICATION.md\n\n"
+            "## 快速机械门禁\n- `python3 -m unittest`\n\n"
+            f"## 核心业务冒烟与交互路径\n- 位于 `{fake_root}`。\n\n"
+            "## 项目专属高风险不变量\n- 保持脱敏。\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            doc = Path(td) / "VERIFICATION.md"
+            doc.write_text(bad_doc, encoding="utf-8")
+            proc = _run_py(VERIFY_SOP_SCRIPT, "check", "--file", str(doc))
+            self.assertEqual(proc.returncode, 2)
+            data = json.loads(proc.stdout)
+            codes = {item["code"] for item in data["issues"]}
+            self.assertIn("SECRET_OR_LOCAL_PATH", codes)
+
+    def test_check_exempts_angle_cli_args_in_code_but_blocks_real_placeholders(self) -> None:
+        valid_cli_doc = (
+            "# VERIFICATION.md\n\n"
+            "## 快速机械门禁\n\n"
+            "```bash\n"
+            "python3 scripts/verify_sop.py check --file <path>\n"
+            "python3 tool.py <command>\n"
+            "```\n\n"
+            "## 核心业务冒烟与交互路径\n"
+            "- 运行 `python3 scripts/verify_sop.py check --file <path>` 或 ``cli <command>`` 核对用法。\n\n"
+            "## 项目专属高风险不变量\n"
+            "- CLI 参数解析不得静默吞错。\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            doc = Path(td) / "VERIFICATION.md"
+            doc.write_text(valid_cli_doc, encoding="utf-8")
+            proc = _run_py(VERIFY_SOP_SCRIPT, "check", "--file", str(doc))
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+        prose_angle_doc = (
+            "# VERIFICATION.md\n\n"
+            "## 快速机械门禁\n- `python3 -m unittest`\n\n"
+            "## 核心业务冒烟与交互路径\n- 打开 <path> 并执行 <command>。\n\n"
+            "## 项目专属高风险不变量\n- 无异常。\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            doc = Path(td) / "VERIFICATION.md"
+            doc.write_text(prose_angle_doc, encoding="utf-8")
+            proc = _run_py(VERIFY_SOP_SCRIPT, "check", "--file", str(doc))
+            self.assertEqual(proc.returncode, 2)
+            codes = {item["code"] for item in json.loads(proc.stdout)["issues"]}
+            self.assertIn("PLACEHOLDER_REMAINING", codes)
+
+        for real_placeholder in ("TODO", "待补充", "替换为本仓库", "<填写路径>", "{{cmd}}"):
+            bad_code_doc = (
+                "# VERIFICATION.md\n\n"
+                "## 快速机械门禁\n\n"
+                "```bash\n"
+                f"echo {real_placeholder}\n"
+                "```\n\n"
+                "## 核心业务冒烟与交互路径\n- 执行冒烟。\n\n"
+                "## 项目专属高风险不变量\n- 保持稳定。\n"
+            )
+            with tempfile.TemporaryDirectory() as td:
+                doc = Path(td) / "VERIFICATION.md"
+                doc.write_text(bad_code_doc, encoding="utf-8")
+                proc = _run_py(VERIFY_SOP_SCRIPT, "check", "--file", str(doc))
+                self.assertEqual(proc.returncode, 2, f"Expected failure for {real_placeholder}: {proc.stdout}")
+                codes = {item["code"] for item in json.loads(proc.stdout)["issues"]}
+                self.assertIn("PLACEHOLDER_REMAINING", codes)
+
+    def test_probe_detects_js_lockfile_package_managers(self) -> None:
+        cases = (
+            ("pnpm-lock.yaml", "pnpm"),
+            ("yarn.lock", "yarn"),
+            ("bun.lock", "bun"),
+            ("bun.lockb", "bun"),
+            (None, "npm"),
+        )
+        for lockfile, expected_pm in cases:
+            with tempfile.TemporaryDirectory() as td:
+                repo = Path(td)
+                (repo / "package.json").write_text(
+                    json.dumps({"name": "demo", "scripts": {"test": "vitest run", "build": "vite build"}}),
+                    encoding="utf-8",
+                )
+                if lockfile:
+                    (repo / lockfile).write_text("", encoding="utf-8")
+                proc = _run_py(VERIFY_SOP_SCRIPT, "probe", "--cwd", str(repo))
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                data = json.loads(proc.stdout)
+                self.assertEqual(data["tooling"]["js_package_manager"], expected_pm)
+                cmds = {item["name"]: item["command"] for item in data["candidate_commands"]}
+                self.assertEqual(cmds["test"], f"{expected_pm} run test")
+                self.assertEqual(cmds["build"], f"{expected_pm} run build")
+
+    def test_probe_detects_python_uv_pytest_ruff_and_interpreters(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            (repo / "pyproject.toml").write_text(
+                "[project]\nname = 'demo'\n\n[tool.pytest.ini_options]\ntestpaths = ['tests']\n\n[tool.ruff]\nline-length = 100\n",
+                encoding="utf-8",
+            )
+            (repo / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+            (repo / "tests").mkdir()
+            proc = _run_py(VERIFY_SOP_SCRIPT, "probe", "--cwd", str(repo))
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertIn("python", data["surfaces"])
+            self.assertTrue(data["tooling"]["uv"])
+            self.assertIn(data["tooling"]["preferred_python"], ("python3", "python"))
+            self.assertTrue(data["tooling"]["python_interpreters"])
+            cmds = {item["name"]: item["command"] for item in data["candidate_commands"]}
+            self.assertEqual(cmds["pytest"], "uv run pytest")
+            self.assertEqual(cmds["ruff"], "uv run ruff check .")
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            (repo / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+            proc = _run_py(VERIFY_SOP_SCRIPT, "probe", "--cwd", str(repo))
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            preferred = data["tooling"]["preferred_python"]
+            cmds = {item["name"]: item["command"] for item in data["candidate_commands"]}
+            self.assertEqual(cmds["pytest"], f"{preferred} -m pytest")
+
+    def test_probe_suspected_external_conservative(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            self._init_git(repo)
+            (repo / "README.md").write_text("# Demo\n", encoding="utf-8")
+            self._commit_all(repo, "init")
+            subprocess.run(
+                ["git", "remote", "add", "origin", "https://example.com/me/repo.git"],
+                cwd=str(repo),
+                check=True,
+                capture_output=True,
+            )
+            proc_self = _run_py(VERIFY_SOP_SCRIPT, "probe", "--cwd", str(repo))
+            self.assertEqual(proc_self.returncode, 0, proc_self.stdout + proc_self.stderr)
+            self.assertFalse(json.loads(proc_self.stdout)["git"]["suspected_external"])
+
+            exclude_file = repo / ".git" / "info" / "exclude"
+            exclude_file.write_text("VERIFICATION.md\n", encoding="utf-8")
+            proc_excl = _run_py(VERIFY_SOP_SCRIPT, "probe", "--cwd", str(repo))
+            self.assertEqual(proc_excl.returncode, 0, proc_excl.stdout + proc_excl.stderr)
+            data_excl = json.loads(proc_excl.stdout)
+            self.assertTrue(data_excl["git"]["suspected_external"])
+            self.assertTrue(data_excl["verification_doc"]["excluded_in_git_info"])
+
 
 class ValidatePluginTests(unittest.TestCase):
     def test_validate_plugin_skip_agy_passes(self) -> None:

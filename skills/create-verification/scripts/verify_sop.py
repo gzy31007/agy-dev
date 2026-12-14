@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -16,24 +17,37 @@ NORM_FILES = (
     "AGENTS.md",
 )
 
+MECHANICAL_GATE_KEYWORDS: tuple[str, ...] = ("门禁", "构建", "测试", "校验", "gate", "checks", "test")
+
 REQUIRED_SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("startup_and_env", ("启动", "环境", "startup", "setup", "environment")),
-    ("mechanical_gates", ("门禁", "构建", "测试", "校验", "gate", "checks", "test")),
+    ("mechanical_gates", MECHANICAL_GATE_KEYWORDS),
     ("smoke_paths", ("冒烟", "核心", "路径", "交互", "视觉", "smoke", "flow", "e2e")),
     ("invariants", ("不变量", "高风险", "回归", "invariant", "risk", "regression")),
+)
+
+OPTIONAL_SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("startup_and_env", ("启动", "环境", "startup", "setup", "environment")),
     ("exemptions", ("豁免", "排除", "exempt", "exclusion", "out of scope")),
 )
 
-PLACEHOLDER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+ALWAYS_PLACEHOLDER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("todo_marker", re.compile(r"\b(?:TODO|TBD|FIXME)\b")),
     ("cn_placeholder", re.compile(r"(?:待补充|替换为本仓库|不变量示例|豁免示例)")),
-    ("angle_placeholder", re.compile(r"<(?:命令|路径|填写[^>]*|command|path|your-[^>]+)>", re.IGNORECASE)),
+    ("strict_angle_placeholder", re.compile(r"<(?:填写[^>]*|your-[^>]+)>", re.IGNORECASE)),
     ("mustache_placeholder", re.compile(r"\{\{[^}]+\}\}")),
 )
 
+PROSE_PLACEHOLDER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("angle_placeholder", re.compile(r"<(?:命令|路径|command|path)>", re.IGNORECASE)),
+)
+
+INLINE_CODE_RE = re.compile(r"``(?:(?!``)[^\n])+``|`[^`\n]+`")
+FENCE_OPEN_RE = re.compile(r"^(`{3,}|~{3,})")
+GATE_COMMENT_RE = re.compile(r"^(?:#|//|::|rem\b)", re.IGNORECASE)
+
 SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("token_prefix", re.compile("(" + "ghp" + "_|" + "gho" + "_|" + "github" + "_pat_|" + "sk-[A-Za-z0-9]{16,})")),
-    ("unix_home_path", re.compile(r"(?:/Users/[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+)")),
+    ("unix_home_path", re.compile(r"(?:/Users/[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+|/root/[A-Za-z0-9._-]+)")),
     ("windows_user_path", re.compile(r"[A-Za-z]:" + r"\\Users\\", re.IGNORECASE)),
     ("email_address", re.compile(r"[A-Za-z0-9._%+-]+@(?!users\.noreply\.github\.com)[A-Za-z0-9.-]+\.[A-Za-z]{2,}")),
 )
@@ -60,25 +74,62 @@ def _read_text_clean(path: Path) -> tuple[str, bool]:
     return text, has_bom
 
 
+def _is_fence_close(stripped: str, fence_char: str, fence_len: int) -> bool:
+    return len(stripped) >= fence_len and set(stripped) == {fence_char}
+
+
+def _matches_section(heading: str, keywords: tuple[str, ...]) -> bool:
+    low = heading.lower()
+    return any(kw in low for kw in keywords)
+
+
 def _extract_headings(text: str) -> list[str]:
     headings: list[str] = []
     in_code = False
+    fence_char = ""
+    fence_len = 0
     for line in text.splitlines():
         s = line.strip()
-        if s.startswith("```"):
-            in_code = not in_code
-            continue
-        if not in_code and s.startswith("## "):
-            headings.append(s[3:].strip())
+        if not in_code:
+            m = FENCE_OPEN_RE.match(s)
+            if m:
+                in_code = True
+                fence_char = m.group(1)[0]
+                fence_len = len(m.group(1))
+                continue
+            if s.startswith("## "):
+                headings.append(s[3:].strip())
+        elif _is_fence_close(s, fence_char, fence_len):
+            in_code = False
     return headings
 
 
-def _detect_surfaces_and_commands(cwd: Path) -> tuple[list[str], list[dict[str, str]]]:
+def _detect_python_interpreters() -> tuple[str, list[str]]:
+    available = [name for name in ("python3", "python") if shutil.which(name)]
+    preferred = "python3" if "python3" in available else ("python" if "python" in available else "python3")
+    return preferred, available
+
+
+def _detect_js_package_manager(cwd: Path) -> str:
+    if (cwd / "pnpm-lock.yaml").is_file():
+        return "pnpm"
+    if (cwd / "yarn.lock").is_file():
+        return "yarn"
+    if (cwd / "bun.lock").is_file() or (cwd / "bun.lockb").is_file():
+        return "bun"
+    return "npm"
+
+
+def _detect_surfaces_and_commands(cwd: Path) -> tuple[list[str], list[dict[str, str]], dict[str, object]]:
     surfaces: set[str] = set()
     commands: list[dict[str, str]] = []
+    preferred_py, available_py = _detect_python_interpreters()
+    js_pm: str | None = None
+    has_uv = (cwd / "uv.lock").is_file()
 
     pkg_json = cwd / "package.json"
     if pkg_json.is_file():
+        js_pm = _detect_js_package_manager(cwd)
         text, _ = _read_text_clean(pkg_json)
         try:
             pkg = json.loads(text)
@@ -101,12 +152,37 @@ def _detect_surfaces_and_commands(cwd: Path) -> tuple[list[str], list[dict[str, 
         if isinstance(scripts, dict):
             for key in ("dev", "start", "build", "test", "lint", "typecheck", "check"):
                 if key in scripts:
-                    commands.append({"source": "package.json", "name": key, "command": f"npm run {key}"})
+                    commands.append({"source": "package.json", "name": key, "command": f"{js_pm} run {key}"})
 
-    if (cwd / "pyproject.toml").is_file() or (cwd / "setup.py").is_file():
+    pyproject = cwd / "pyproject.toml"
+    has_python_marker = any(
+        (cwd / marker).is_file()
+        for marker in ("pyproject.toml", "setup.py", "requirements.txt", "pytest.ini", "uv.lock")
+    )
+    if has_python_marker:
         surfaces.add("python")
-        if (cwd / "tests").is_dir():
-            commands.append({"source": "tests/", "name": "unittest", "command": "python -m unittest discover -s tests -v"})
+        pyproj_text = _read_text_clean(pyproject)[0] if pyproject.is_file() else ""
+        has_pytest = (
+            (cwd / "pytest.ini").is_file()
+            or (cwd / "conftest.py").is_file()
+            or bool(re.search(r"\[tool\.pytest(?:\.ini_options)?\]|(?<![A-Za-z0-9_-])pytest(?![A-Za-z0-9_-])", pyproj_text, re.IGNORECASE))
+        )
+        has_ruff = (
+            (cwd / "ruff.toml").is_file()
+            or (cwd / ".ruff.toml").is_file()
+            or bool(re.search(r"\[tool\.ruff(?:\.[^\]]+)?\]|(?<![A-Za-z0-9_-])ruff(?![A-Za-z0-9_-])", pyproj_text, re.IGNORECASE))
+        )
+        if has_pytest:
+            src = "uv.lock" if has_uv else ("pytest.ini" if (cwd / "pytest.ini").is_file() else "pyproject.toml")
+            cmd = "uv run pytest" if has_uv else f"{preferred_py} -m pytest"
+            commands.append({"source": src, "name": "pytest", "command": cmd})
+        if has_ruff:
+            src = "uv.lock" if has_uv else ("ruff.toml" if (cwd / "ruff.toml").is_file() else "pyproject.toml")
+            cmd = "uv run ruff check ." if has_uv else "ruff check ."
+            commands.append({"source": src, "name": "ruff", "command": cmd})
+        if (cwd / "tests").is_dir() and not has_pytest:
+            cmd = "uv run python -m unittest discover -s tests -v" if has_uv else f"{preferred_py} -m unittest discover -s tests -v"
+            commands.append({"source": "tests/", "name": "unittest", "command": cmd})
 
     if (cwd / "Cargo.toml").is_file():
         surfaces.add("rust")
@@ -125,14 +201,28 @@ def _detect_surfaces_and_commands(cwd: Path) -> tuple[list[str], list[dict[str, 
     if (cwd / "plugin.json").is_file():
         surfaces.add("plugin")
         if (cwd / "scripts" / "validate_plugin.py").is_file():
-            commands.append({"source": "scripts/validate_plugin.py", "name": "validate_plugin", "command": "python scripts/validate_plugin.py"})
-        if (cwd / "tests").is_dir() and not any(c["name"] == "unittest" for c in commands):
-            commands.append({"source": "tests/", "name": "unittest", "command": "python -m unittest discover -s tests -v"})
+            commands.append({
+                "source": "scripts/validate_plugin.py",
+                "name": "validate_plugin",
+                "command": f"{preferred_py} scripts/validate_plugin.py",
+            })
+        if (cwd / "tests").is_dir() and not any(c["name"] in {"unittest", "pytest"} for c in commands):
+            commands.append({
+                "source": "tests/",
+                "name": "unittest",
+                "command": f"{preferred_py} -m unittest discover -s tests -v",
+            })
 
     if not surfaces:
         surfaces.add("generic")
 
-    return sorted(surfaces), commands
+    tooling: dict[str, object] = {
+        "python_interpreters": available_py,
+        "preferred_python": preferred_py,
+        "js_package_manager": js_pm,
+        "uv": has_uv,
+    }
+    return sorted(surfaces), commands, tooling
 
 
 def probe_repo(cwd: Path) -> tuple[int, dict]:
@@ -189,8 +279,8 @@ def probe_repo(cwd: Path) -> tuple[int, dict]:
     if (cwd / ".agents" / "rules").is_dir():
         norm_files.append(".agents/rules/")
 
-    surfaces, commands = _detect_surfaces_and_commands(cwd)
-    suspected_external = "upstream" in remotes
+    surfaces, commands, tooling = _detect_surfaces_and_commands(cwd)
+    suspected_external = ("upstream" in remotes) or excluded_in_git_info
 
     return 0, {
         "status": "READY",
@@ -208,6 +298,7 @@ def probe_repo(cwd: Path) -> tuple[int, dict]:
         "verification_doc": existing_ver,
         "existing_norms": norm_files,
         "surfaces": surfaces,
+        "tooling": tooling,
         "candidate_commands": commands,
     }
 
@@ -265,8 +356,52 @@ def check_verification_file(file_path: Path) -> tuple[int, dict]:
                 "fix": f"Add a level-2 heading (## ...) covering '{sec_key}'.",
             })
 
+    def _check_gate_block(block_start: int, block_lines: list[str]) -> None:
+        has_command = any(
+            stripped and not GATE_COMMENT_RE.match(stripped)
+            for stripped in (ln.strip() for ln in block_lines)
+        )
+        if not has_command:
+            issues.append({
+                "code": "EMPTY_GATE_CODE_BLOCK",
+                "line": block_start,
+                "message": f"Mechanical gates code block at line {block_start} has no executable command.",
+                "fix": "Replace comments or empty block with at least one verified runnable command, or remove the empty block.",
+            })
+
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    fence_start = 0
+    fence_lines: list[str] = []
+    fence_in_gates = False
+    current_in_gates = False
+
     for lineno, line in enumerate(lines, 1):
-        for label, pat in PLACEHOLDER_PATTERNS:
+        stripped = line.strip()
+        is_fence_line = False
+        if not in_fence:
+            m = FENCE_OPEN_RE.match(stripped)
+            if m:
+                in_fence = True
+                is_fence_line = True
+                fence_char = m.group(1)[0]
+                fence_len = len(m.group(1))
+                fence_start = lineno
+                fence_lines = []
+                fence_in_gates = current_in_gates
+            elif stripped.startswith("## "):
+                current_in_gates = _matches_section(stripped[3:].strip(), MECHANICAL_GATE_KEYWORDS)
+        else:
+            if _is_fence_close(stripped, fence_char, fence_len):
+                if fence_in_gates:
+                    _check_gate_block(fence_start, fence_lines)
+                in_fence = False
+                is_fence_line = True
+            else:
+                fence_lines.append(line)
+
+        for label, pat in ALWAYS_PLACEHOLDER_PATTERNS:
             if pat.search(line):
                 issues.append({
                     "code": "PLACEHOLDER_REMAINING",
@@ -274,6 +409,16 @@ def check_verification_file(file_path: Path) -> tuple[int, dict]:
                     "message": f"Unresolved template placeholder ({label}) on line {lineno}.",
                     "fix": "Replace template placeholders with verified project-specific content or remove unused lines.",
                 })
+        if not in_fence and not is_fence_line:
+            prose_line = INLINE_CODE_RE.sub("", line)
+            for label, pat in PROSE_PLACEHOLDER_PATTERNS:
+                if pat.search(prose_line):
+                    issues.append({
+                        "code": "PLACEHOLDER_REMAINING",
+                        "line": lineno,
+                        "message": f"Unresolved template placeholder ({label}) on line {lineno}.",
+                        "fix": "Replace template placeholders with verified project-specific content or remove unused lines.",
+                    })
         for label, pat in SECRET_PATTERNS:
             for match in pat.finditer(line):
                 if label == "email_address" and line[max(0, match.start() - 1):match.start()] == "@":
@@ -284,6 +429,9 @@ def check_verification_file(file_path: Path) -> tuple[int, dict]:
                     "message": f"Detected sensitive token or local path ({label}) on line {lineno}.",
                     "fix": "Remove secrets, personal emails, and machine-specific absolute paths.",
                 })
+
+    if in_fence and fence_in_gates:
+        _check_gate_block(fence_start, fence_lines)
 
     status = "PASSED" if not issues else "FAILED"
     return (0 if not issues else 2), {
