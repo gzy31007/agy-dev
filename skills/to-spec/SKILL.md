@@ -20,7 +20,7 @@ description: "Synthesizes settled session plans (/agy-dev:grilling, /plan, ui-au
 | `docs/adr/*.md` | 仅读取与受影响模块相关的有效 ADR 决策 |
 | 目标目录 `AGENTS.md` 与 `.agents/rules/*.md` | 锁定局部目录约束、测试入口与构建校验命令 |
 
-3. **写入会话产物目录**：将契约写入 `<appData>/brain/<conversation-id>/spec.md`（若同会话已有其他主题产物，则改写 `<slug>-spec.md` 防覆盖）。正文中将已锁定条款与豁免项显式分离：锁定条款具备阻断效力，未锁定纯主观润色归非阻塞建议。上游 `/agy-dev:grilling` 产出的已定决策与锁定术语写入第 1、3 节，验收缝隙写入第 5 节，已确认待落盘的 `docs/adr/NNN-<slug>.md` 与 `GLOSSARY.md` 变更列入第 4 节「预期改动文件」，防 `/compact` 丢失。
+3. **写入会话产物目录**：将契约写入 `<appData>/brain/<conversation-id>/spec.md`（若同会话已有其他主题产物，则改写 `<slug>-spec.md` 防覆盖）。正文中将已锁定条款与豁免项显式分离：锁定条款具备阻断效力，未锁定纯主观润色归非阻塞建议。上游 `/agy-dev:grilling` 产出的已定决策、选定实现路线、拟复用现成方案、已确认 Prototype 路径与保留要素（仅作设计参考蓝本，正式开发须按项目规范重写）写入第 1 节，锁定术语写入第 3 节，验收缝隙写入第 5 节，已确认待落盘的 `docs/adr/NNN-<slug>.md` 与 `GLOSSARY.md` 变更列入第 4 节「预期改动文件」，防 `/compact` 丢失。
 
 ```markdown
 ## 1. 目标与范围

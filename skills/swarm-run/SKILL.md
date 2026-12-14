@@ -11,7 +11,7 @@ description: "Executes pure build+review implementation in Antigravity from a /a
 
 ## Workflow
 
-1. **载入契约与规范锁定**：若上下文提供 `Spec: <path>`，直读其目标、豁免项、锁定规范与验收命令；若直接从当前会话进入且无前置 spec，则现场快扫 `DESIGN.md`、`CODING_STANDARDS.md`、`GLOSSARY.md`、`docs/adr/*.md`、目标目录 `AGENTS.md` 与 `.agents/rules/*.md`（缺省静默跳过），将适用条款与用户豁免项内联写进后续全部 `brief`（锁定条款作阻断项，未锁定主观润色归非阻塞建议）。
+1. **载入契约与规范锁定**：若上下文提供 `Spec: <path>`，直读其目标、豁免项、锁定规范与验收命令；若直接从当前会话进入且无前置 spec，则现场快扫 `DESIGN.md`、`CODING_STANDARDS.md`、`GLOSSARY.md`、`docs/adr/*.md`、目标目录 `AGENTS.md` 与 `.agents/rules/*.md`（缺省静默跳过），将适用条款与用户豁免项内联写进后续全部 `brief`（锁定条款作阻断项，未锁定主观润色归非阻塞建议）。若上游 `Spec` 或 `/agy-dev:grilling` 结论包含选定实现路线、拟复用现成方案或已确认 Prototype 路径与保留要素，一并内联进编码与审查 `brief`：编码须按项目工程规范重写而避免直接照搬草稿代码，审查按锁定设计要素核对视觉与交互还原度。
 2. **范围分流与分支基线**：存在 Git 仓库时切出独立集成分支 `feat/<主题>` 并记录 `split_base_sha`；无 Git 临时目录原地推进。仅在存量高风险改动边界存疑或指定模型无精确匹配时停下确认，其余默认直跑。
 
 ### 路线 A：单文件或强耦合单模块（直改 + 子代理独立审查）

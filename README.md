@@ -20,7 +20,7 @@ npx skills add gzy31007/agy-dev -g
 
 | 技能 | 职责 |
 | --- | --- |
-| `/agy-dev:grilling` | 沿设计树多轮深挖收敛决策，研发任务自动衔接 `agy-dev`，非代码小任务保持纯通用轻量化 |
+| `/agy-dev:grilling` | 沿设计树深挖需求、评估可行性与优劣、探索实现路线与现成轮子并支持创意 Prototype，非代码任务保持轻量 |
 | `/agy-dev:to-spec` | 零追问浓缩当前会话已定规划与仓库锁定规范，默认写入 AGY 会话产物目录 |
 | `/agy-dev:swarm-run` | 消费 spec 或会话规划执行纯 `build + review`（单模块子代理复审 / 多模块 `/swarm` 并行） |
 | `/agy-dev:swarm-ship` | 执行机械预检、输出三块抽检摘要并按授权完成合主干、PR 交接或语义化版本发版 |

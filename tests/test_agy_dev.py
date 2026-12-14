@@ -249,6 +249,24 @@ class ValidatePluginTests(unittest.TestCase):
         skill_lint = (REPO_ROOT / "skills" / "skill-authoring" / "scripts" / "lint_skill.py").read_bytes()
         self.assertEqual(root_lint, skill_lint)
 
+    def test_grilling_feasibility_prototype_and_downstream_handoff(self) -> None:
+        grilling_skill = (REPO_ROOT / "skills" / "grilling" / "SKILL.md").read_text(encoding="utf-8")
+        eng_lenses = (REPO_ROOT / "skills" / "grilling" / "references" / "engineering-lenses.md").read_text(encoding="utf-8")
+        grill_modes = (REPO_ROOT / "skills" / "grilling" / "references" / "grill-modes.md").read_text(encoding="utf-8")
+        to_spec = (REPO_ROOT / "skills" / "to-spec" / "SKILL.md").read_text(encoding="utf-8")
+        swarm_run = (REPO_ROOT / "skills" / "swarm-run" / "SKILL.md").read_text(encoding="utf-8")
+
+        self.assertIn("可行性判级", grilling_skill)
+        self.assertIn("Prototype", grilling_skill)
+        self.assertIn("红黄绿", eng_lenses)
+        self.assertIn("最简基线", eng_lenses)
+        self.assertIn("模式 C：创意交互原型（Prototype）", grill_modes)
+        self.assertIn("设计参考蓝本", grill_modes)
+        self.assertIn("Prototype", to_spec)
+        self.assertIn("选定实现路线", to_spec)
+        self.assertIn("Prototype", swarm_run)
+        self.assertIn("选定实现路线", swarm_run)
+
 
 if __name__ == "__main__":
     unittest.main()
