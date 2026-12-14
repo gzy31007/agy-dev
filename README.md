@@ -1,6 +1,6 @@
 # agy-dev
 
-Antigravity（AGY）原生单会话研发工作流插件，提供 5 个按需技能串联深度追问、规划固化、并行编码审查、环境复盘与老仓迁移。
+Antigravity（AGY）原生单会话研发工作流插件，提供 7 个按需技能串联深度追问、规划固化、并行编码审查、合入发版、环境复盘、技能编写与老仓迁移。
 
 ## 安装与更新
 
@@ -23,7 +23,9 @@ npx skills add gzy31007/agy-dev -g
 | `/agy-dev:grilling` | 沿设计树多轮深挖收敛决策，研发任务自动衔接 `agy-dev`，非代码小任务保持纯通用轻量化 |
 | `/agy-dev:to-spec` | 零追问浓缩当前会话已定规划与仓库锁定规范，默认写入 AGY 会话产物目录 |
 | `/agy-dev:swarm-run` | 消费 spec 或会话规划执行纯 `build + review`（单模块子代理复审 / 多模块 `/swarm` 并行） |
+| `/agy-dev:swarm-ship` | 执行机械预检、输出三块抽检摘要并按授权完成合主干、PR 交接或语义化版本发版 |
 | `/agy-dev:swarm-retro` | 基于本地会话日志与 Git 历史提取真实摩擦信号并提出环境改进提案 |
+| `/agy-dev:skill-authoring` | 按最小增量与渐进披露原则设计、审计、精简与校验 Agent 技能包 |
 | `/agy-dev:swarm-migrate` | 面向干净工作区扫描并经确认后将原 `devloop` 仓库一次性迁出至 `agy-dev` |
 
 ## 可选配套

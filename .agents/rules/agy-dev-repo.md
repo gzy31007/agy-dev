@@ -7,7 +7,7 @@
 | 路径 | 职责 |
 | --- | --- |
 | `plugin.json` | 插件清单与版本号 |
-| `skills/` | 五个按需技能包（`grilling`、`to-spec`、`swarm-run`、`swarm-retro`、`swarm-migrate`） |
+| `skills/` | 七个按需技能包（`grilling`、`to-spec`、`swarm-run`、`swarm-ship`、`swarm-retro`、`skill-authoring`、`swarm-migrate`） |
 | `docs/adr/` | 15 行内短架构决策记录 |
 | `scripts/` | `lint_skill.py` 与 `validate_plugin.py` 校验器 |
 | `tests/` | 纯标准库 `unittest` 验证集 |

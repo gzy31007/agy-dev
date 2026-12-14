@@ -12,6 +12,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EXTRACT_SCRIPT = REPO_ROOT / "skills" / "swarm-retro" / "scripts" / "extract_friction.py"
 SCAN_SCRIPT = REPO_ROOT / "skills" / "swarm-migrate" / "scripts" / "scan_devloop.py"
+PREFLIGHT_SHIP_SCRIPT = REPO_ROOT / "skills" / "swarm-ship" / "scripts" / "preflight_ship.py"
 VALIDATE_SCRIPT = REPO_ROOT / "scripts" / "validate_plugin.py"
 
 
@@ -155,18 +156,98 @@ class ScanDevloopTests(unittest.TestCase):
             self.assertEqual(data["agents_md"]["action"], "strip_markers_only")
 
 
+class PreflightShipTests(unittest.TestCase):
+    def _init_repo_on_main(self, repo: Path) -> None:
+        subprocess.run(["git", "init", "-b", "main"], cwd=str(repo), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "test@users.noreply.github.com"], cwd=str(repo), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.name", "Tester"], cwd=str(repo), check=True, capture_output=True)
+        (repo / "plugin.json").write_text(json.dumps({"name": "demo", "version": "0.3.0"}), encoding="utf-8")
+        self._commit_all(repo, "init")
+
+    def _commit_all(self, repo: Path, msg: str) -> None:
+        subprocess.run(["git", "add", "-A"], cwd=str(repo), check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", msg], cwd=str(repo), check=True, capture_output=True)
+
+    def test_dirty_worktree_and_pr_on_base_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            self._init_repo_on_main(repo)
+            (repo / "dirty.txt").write_text("x\n", encoding="utf-8")
+            proc = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--mode", "pr")
+            self.assertEqual(proc.returncode, 2)
+            data = json.loads(proc.stdout)
+            codes = {b["code"] for b in data["blockers"]}
+            self.assertIn("DIRTY_WORKTREE", codes)
+            self.assertIn("ON_BASE_BRANCH", codes)
+
+    def test_feature_branch_ready_merge_release_and_tag_conflict(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            self._init_repo_on_main(repo)
+            subprocess.run(["git", "checkout", "-b", "feat/demo"], cwd=str(repo), check=True, capture_output=True)
+            (repo / "a.txt").write_text("one\n", encoding="utf-8")
+            self._commit_all(repo, "feat: add a")
+            (repo / "b.txt").write_text("two\n", encoding="utf-8")
+            self._commit_all(repo, "feat: add b")
+
+            proc_merge = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--mode", "merge")
+            self.assertEqual(proc_merge.returncode, 0, proc_merge.stdout + proc_merge.stderr)
+            merge_data = json.loads(proc_merge.stdout)
+            self.assertEqual(merge_data["status"], "READY")
+            self.assertEqual(merge_data["recommended_strategy"], "squash")
+            self.assertEqual(merge_data["commits_ahead"], 2)
+            self.assertEqual(merge_data["version_files"], [{"path": "plugin.json", "version": "0.3.0"}])
+
+            proc_rel = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--mode", "release", "--tag", "v0.4.0")
+            self.assertEqual(proc_rel.returncode, 0, proc_rel.stdout + proc_rel.stderr)
+
+            subprocess.run(["git", "tag", "-a", "v0.4.0", "-m", "v0.4.0"], cwd=str(repo), check=True, capture_output=True)
+            proc_dup = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--mode", "release", "--tag", "v0.4.0")
+            self.assertEqual(proc_dup.returncode, 2)
+            codes = {b["code"] for b in json.loads(proc_dup.stdout)["blockers"]}
+            self.assertIn("TAG_ALREADY_EXISTS", codes)
+
+    def test_base_diverged_and_secret_in_diff_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            self._init_repo_on_main(repo)
+            subprocess.run(["git", "checkout", "-b", "feat/secret"], cwd=str(repo), check=True, capture_output=True)
+            leaked = "ghp" + "_1234567890abcdef"
+            (repo / "leak.txt").write_text(f"token={leaked}\n", encoding="utf-8")
+            self._commit_all(repo, "feat: leak")
+            subprocess.run(["git", "checkout", "main"], cwd=str(repo), check=True, capture_output=True)
+            (repo / "main_only.txt").write_text("ahead\n", encoding="utf-8")
+            self._commit_all(repo, "chore: main ahead")
+            subprocess.run(["git", "checkout", "feat/secret"], cwd=str(repo), check=True, capture_output=True)
+
+            proc = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--mode", "merge")
+            self.assertEqual(proc.returncode, 2)
+            codes = {b["code"] for b in json.loads(proc.stdout)["blockers"]}
+            self.assertIn("BASE_DIVERGED", codes)
+            self.assertIn("SECRET_OR_LOCAL_PATH", codes)
+
+
 class ValidatePluginTests(unittest.TestCase):
     def test_validate_plugin_skip_agy_passes(self) -> None:
         proc = _run_py(VALIDATE_SCRIPT, "--root", str(REPO_ROOT), "--skip-agy")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
-    def test_five_skills_grilling_refs_and_readme_table(self) -> None:
+    def test_seven_skills_refs_readme_and_lint_sync(self) -> None:
         skill_names = {p.name for p in (REPO_ROOT / "skills").iterdir() if p.is_dir()}
-        self.assertEqual(skill_names, {"grilling", "swarm-migrate", "swarm-retro", "swarm-run", "to-spec"})
+        self.assertEqual(
+            skill_names,
+            {"grilling", "skill-authoring", "swarm-migrate", "swarm-retro", "swarm-run", "swarm-ship", "to-spec"},
+        )
         readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("| `/agy-dev:grilling` |", readme)
+        self.assertIn("| `/agy-dev:swarm-ship` |", readme)
+        self.assertIn("| `/agy-dev:skill-authoring` |", readme)
         self.assertTrue((REPO_ROOT / "skills" / "grilling" / "references" / "engineering-lenses.md").is_file())
         self.assertTrue((REPO_ROOT / "skills" / "grilling" / "references" / "grill-modes.md").is_file())
+        self.assertTrue(PREFLIGHT_SHIP_SCRIPT.is_file())
+        root_lint = (REPO_ROOT / "scripts" / "lint_skill.py").read_bytes()
+        skill_lint = (REPO_ROOT / "skills" / "skill-authoring" / "scripts" / "lint_skill.py").read_bytes()
+        self.assertEqual(root_lint, skill_lint)
 
 
 if __name__ == "__main__":
