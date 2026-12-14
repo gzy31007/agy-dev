@@ -1,16 +1,16 @@
 # agy-dev
 
-Antigravity（AGY）原生单会话研发工作流插件，提供 `/agy-dev:swarm-run` 与 `/agy-dev:swarm-retro` 两个技能。
+Antigravity（AGY）原生单会话研发工作流插件，提供 4 个按需技能串联规划固化、并行编码审查、环境复盘与老仓迁移。
 
 ## 安装与更新
 
-作为 AGY 原生插件安装（更新时重复执行同一安装命令即可覆盖）：
+作为 AGY 原生插件安装（重复执行同一命令覆盖更新）：
 
 ```bash
 agy plugin install https://github.com/gzy31007/agy-dev
 ```
 
-若宿主仅安装纯技能目录，可使用跨平台命令安装本插件内技能：
+若宿主仅加载纯技能目录，可使用跨平台命令安装本插件内技能：
 
 ```bash
 npx skills add gzy31007/agy-dev -g
@@ -20,9 +20,21 @@ npx skills add gzy31007/agy-dev -g
 
 | 技能 | 职责 |
 | --- | --- |
-| `/agy-dev:swarm-run` | 在原生 `/swarm` 中执行多切片并行编码、合流收口、独立审查与功能分支交付 |
-| `/agy-dev:swarm-retro` | 基于本地留盘会话日志与 Git 历史提取真实摩擦信号并提出环境改进建议 |
+| `/agy-dev:to-spec` | 零追问浓缩当前会话已定规划与仓库锁定规范，默认写入 AGY 会话产物目录 |
+| `/agy-dev:swarm-run` | 消费 spec 或会话规划执行纯 `build + review`（单模块子代理复审 / 多模块 `/swarm` 并行） |
+| `/agy-dev:swarm-retro` | 基于本地会话日志与 Git 历史提取真实摩擦信号并提出环境改进提案 |
+| `/agy-dev:swarm-migrate` | 面向干净工作区扫描并经确认后将原 `devloop` 仓库一次性迁出至 `agy-dev` |
 
 ## 可选配套
 
-需前置深度追问需求时，可搭配安装 `gzy31007/devloop-skills` 中的 `grilling` 技能。
+需前置深度追问需求或单界面 UI 审计时，可外挂安装 `gzy31007/devloop-skills` 中的 `grilling` 与 `loop-ui-audit` 技能。
+
+## 跨设备本地校验与自迭代
+
+克隆本仓并在工作区打开后即可复用 `.agents/rules/agy-dev-repo.md` 规范，每次改动后执行以下命令验证并重装本地插件：
+
+```bash
+python scripts/validate_plugin.py
+python -m unittest discover -s tests -v
+agy plugin install .
+```

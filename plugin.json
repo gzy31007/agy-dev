@@ -1,8 +1,8 @@
 {
   "name": "agy-dev",
   "displayName": "AGY Dev",
-  "description": "AGY-native single-session workflow plugin for parallel /swarm implementation, in-swarm verification, and transcript-based retrospective.",
+  "description": "AGY-native single-session workflow plugin for spec synthesis, parallel /swarm build+review, transcript retrospective, and devloop migration.",
   "repository": "https://github.com/gzy31007/agy-dev",
   "license": "MIT",
-  "version": "0.1.1"
+  "version": "0.2.0"
 }
