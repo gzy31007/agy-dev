@@ -4,5 +4,5 @@
   "description": "AGY-native single-session workflow plugin for design-tree grilling, spec synthesis, parallel /swarm build+review, safe merge/release shipping, transcript retrospective, skill authoring, and devloop migration.",
   "repository": "https://github.com/gzy31007/agy-dev",
   "license": "MIT",
-  "version": "0.4.0"
+  "version": "0.5.0"
 }
