@@ -14,6 +14,7 @@ description: "Synthesizes settled session plans (/agy-dev:grilling, /plan, ui-au
 
 | 探测文件 | 锁定规则 |
 | --- | --- |
+| `VERIFICATION.md` | 锁定项目专属启动命令、核心冒烟路径、高风险不变量与豁免项 |
 | `DESIGN.md` | 前端或 UI 改动必读，锁定色彩 Token、布局交互底线与用户确认保留的 `ui-audit` 硬伤 |
 | `CODING_STANDARDS.md` | 锁定适用编码约定与质量门槛 |
 | `GLOSSARY.md` | 锁定领域术语标准定义与禁用别名，保持契约全文用词一致 |

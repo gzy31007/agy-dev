@@ -13,6 +13,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 EXTRACT_SCRIPT = REPO_ROOT / "skills" / "swarm-retro" / "scripts" / "extract_friction.py"
 SCAN_SCRIPT = REPO_ROOT / "skills" / "swarm-migrate" / "scripts" / "scan_devloop.py"
 PREFLIGHT_SHIP_SCRIPT = REPO_ROOT / "skills" / "swarm-ship" / "scripts" / "preflight_ship.py"
+VERIFY_SOP_SCRIPT = REPO_ROOT / "skills" / "create-verification" / "scripts" / "verify_sop.py"
 VALIDATE_SCRIPT = REPO_ROOT / "scripts" / "validate_plugin.py"
 
 
@@ -227,27 +228,148 @@ class PreflightShipTests(unittest.TestCase):
             self.assertIn("SECRET_OR_LOCAL_PATH", codes)
 
 
+class VerifySopTests(unittest.TestCase):
+    def _init_git(self, repo: Path) -> None:
+        subprocess.run(["git", "init", "-b", "main"], cwd=str(repo), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "test@users.noreply.github.com"], cwd=str(repo), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.name", "Tester"], cwd=str(repo), check=True, capture_output=True)
+
+    def _commit_all(self, repo: Path, msg: str) -> None:
+        subprocess.run(["git", "add", "-A"], cwd=str(repo), check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", msg], cwd=str(repo), check=True, capture_output=True)
+
+    def test_probe_create_mode_detects_surfaces_norms_and_commands(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            self._init_git(repo)
+            (repo / "package.json").write_text(
+                json.dumps({
+                    "name": "demo-web",
+                    "dependencies": {"react": "^19.0.0"},
+                    "scripts": {"dev": "vite", "build": "vite build", "test": "vitest run"},
+                }),
+                encoding="utf-8",
+            )
+            (repo / "DESIGN.md").write_text("# Design\n", encoding="utf-8")
+            self._commit_all(repo, "init")
+
+            proc = _run_py(VERIFY_SOP_SCRIPT, "probe", "--cwd", str(repo))
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["status"], "READY")
+            self.assertEqual(data["mode"], "create")
+            self.assertIn("web", data["surfaces"])
+            self.assertIn("DESIGN.md", data["existing_norms"])
+            cmd_names = {item["name"] for item in data["candidate_commands"]}
+            self.assertTrue({"dev", "build", "test"}.issubset(cmd_names))
+            self.assertFalse(data["git"]["dirty"])
+            self.assertFalse(data["git"]["suspected_external"])
+
+    def test_probe_refresh_mode_dirty_and_external_remote(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            self._init_git(repo)
+            (repo / "VERIFICATION.md").write_text("# V\n\n## 1. 启动与环境准备\n", encoding="utf-8")
+            self._commit_all(repo, "init")
+            subprocess.run(
+                ["git", "remote", "add", "upstream", "https://example.com/upstream/repo.git"],
+                cwd=str(repo),
+                check=True,
+                capture_output=True,
+            )
+            (repo / "wip.txt").write_text("dirty\n", encoding="utf-8")
+            exclude_file = repo / ".git" / "info" / "exclude"
+            exclude_file.write_text("VERIFICATION.md\n", encoding="utf-8")
+
+            proc = _run_py(VERIFY_SOP_SCRIPT, "probe", "--cwd", str(repo))
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["mode"], "refresh")
+            self.assertTrue(data["git"]["dirty"])
+            self.assertTrue(data["git"]["suspected_external"])
+            self.assertTrue(data["verification_doc"]["exists"])
+            self.assertTrue(data["verification_doc"]["excluded_in_git_info"])
+            self.assertEqual(data["verification_doc"]["headings"], ["1. 启动与环境准备"])
+
+    def test_probe_invalid_directory_exits_two(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            missing = Path(td) / "does-not-exist"
+            proc = _run_py(VERIFY_SOP_SCRIPT, "probe", "--cwd", str(missing))
+            self.assertEqual(proc.returncode, 2)
+            self.assertEqual(json.loads(proc.stdout)["status"], "INVALID_CWD")
+
+    def test_check_passes_valid_verification_doc(self) -> None:
+        valid_doc = (
+            "# VERIFICATION.md\n\n"
+            "## 1. 启动与环境准备\n- Python 3.12\n\n"
+            "## 2. 快速机械门禁\n- `python -m unittest`\n\n"
+            "## 3. 核心业务冒烟与交互路径\n- 运行 CLI 主入口确认返回 0。\n\n"
+            "## 4. 项目专属高风险不变量\n- 重复提交订单不得扣减两次库存。\n\n"
+            "## 5. 明确豁免项\n- 第三方支付回调仅做人工抽检。\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            doc = Path(td) / "VERIFICATION.md"
+            doc.write_text(valid_doc, encoding="utf-8")
+            proc = _run_py(VERIFY_SOP_SCRIPT, "check", "--file", str(doc))
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["status"], "PASSED")
+            self.assertEqual(data["issues"], [])
+
+    def test_check_blocks_missing_sections_placeholders_secrets_and_bom(self) -> None:
+        leaked = "ghp" + "_1234567890abcdef"
+        fake_home = "/Users" + "/alice/project"
+        bad_doc = (
+            "# VERIFICATION.md\n\n"
+            "## 1. 启动与环境准备\n"
+            "- TODO fill startup command\n"
+            f"- token={leaked}\n"
+            f"- local={fake_home}\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            doc = Path(td) / "VERIFICATION.md"
+            doc.write_bytes(b"\xef\xbb\xbf" + bad_doc.encode("utf-8"))
+            proc = _run_py(VERIFY_SOP_SCRIPT, "check", "--file", str(doc))
+            self.assertEqual(proc.returncode, 2)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["status"], "FAILED")
+            codes = {item["code"] for item in data["issues"]}
+            self.assertIn("UTF8_BOM", codes)
+            self.assertIn("MISSING_SECTION", codes)
+            self.assertIn("PLACEHOLDER_REMAINING", codes)
+            self.assertIn("SECRET_OR_LOCAL_PATH", codes)
+
+
 class ValidatePluginTests(unittest.TestCase):
     def test_validate_plugin_skip_agy_passes(self) -> None:
         proc = _run_py(VALIDATE_SCRIPT, "--root", str(REPO_ROOT), "--skip-agy")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
-    def test_seven_skills_refs_readme_and_lint_sync(self) -> None:
+    def test_eight_skills_refs_readme_and_lint_sync(self) -> None:
         skill_names = {p.name for p in (REPO_ROOT / "skills").iterdir() if p.is_dir()}
         self.assertEqual(
             skill_names,
-            {"grilling", "skill-authoring", "swarm-migrate", "swarm-retro", "swarm-run", "swarm-ship", "to-spec"},
+            {"create-verification", "grilling", "skill-authoring", "swarm-migrate", "swarm-retro", "swarm-run", "swarm-ship", "to-spec"},
         )
         readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("| `/agy-dev:grilling` |", readme)
+        self.assertIn("| `/agy-dev:create-verification` |", readme)
         self.assertIn("| `/agy-dev:swarm-ship` |", readme)
         self.assertIn("| `/agy-dev:skill-authoring` |", readme)
         self.assertTrue((REPO_ROOT / "skills" / "grilling" / "references" / "engineering-lenses.md").is_file())
         self.assertTrue((REPO_ROOT / "skills" / "grilling" / "references" / "grill-modes.md").is_file())
+        self.assertTrue((REPO_ROOT / "skills" / "create-verification" / "assets" / "verification-template.md").is_file())
+        self.assertTrue(VERIFY_SOP_SCRIPT.is_file())
         self.assertTrue(PREFLIGHT_SHIP_SCRIPT.is_file())
         root_lint = (REPO_ROOT / "scripts" / "lint_skill.py").read_bytes()
         skill_lint = (REPO_ROOT / "skills" / "skill-authoring" / "scripts" / "lint_skill.py").read_bytes()
         self.assertEqual(root_lint, skill_lint)
+
+    def test_verification_handoff_in_to_spec_and_swarm_run(self) -> None:
+        to_spec = (REPO_ROOT / "skills" / "to-spec" / "SKILL.md").read_text(encoding="utf-8")
+        swarm_run = (REPO_ROOT / "skills" / "swarm-run" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("VERIFICATION.md", to_spec)
+        self.assertIn("VERIFICATION.md", swarm_run)
 
     def test_grilling_feasibility_prototype_and_downstream_handoff(self) -> None:
         grilling_skill = (REPO_ROOT / "skills" / "grilling" / "SKILL.md").read_text(encoding="utf-8")
