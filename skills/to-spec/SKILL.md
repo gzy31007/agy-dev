@@ -1,6 +1,6 @@
 ---
 name: to-spec
-description: "Synthesizes settled session plans (grilling, /plan, ui-audit, roadmap slices, or bug diagnoses) and auto-detected repository standards into a single spec file in AGY session artifacts. 用于规划或需求收敛后、运行 /compact 或交付 /agy-dev:swarm-run 之前固化执行契约；勿用于需求追问、编码实现或直接修改仓库源码。"
+description: "Synthesizes settled session plans (/agy-dev:grilling, /plan, ui-audit, roadmap slices, or bug diagnoses) and auto-detected repository standards into a single spec file in AGY session artifacts. 用于规划或需求收敛后、运行 /compact 或交付 /agy-dev:swarm-run 之前固化执行契约；勿用于需求追问、编码实现或直接修改仓库源码。"
 ---
 
 # to-spec · 规划转单份执行契约
@@ -16,10 +16,11 @@ description: "Synthesizes settled session plans (grilling, /plan, ui-audit, road
 | --- | --- |
 | `DESIGN.md` | 前端或 UI 改动必读，锁定色彩 Token、布局交互底线与用户确认保留的 `ui-audit` 硬伤 |
 | `CODING_STANDARDS.md` | 锁定适用编码约定与质量门槛 |
+| `GLOSSARY.md` | 锁定领域术语标准定义与禁用别名，保持契约全文用词一致 |
 | `docs/adr/*.md` | 仅读取与受影响模块相关的有效 ADR 决策 |
 | 目标目录 `AGENTS.md` 与 `.agents/rules/*.md` | 锁定局部目录约束、测试入口与构建校验命令 |
 
-3. **写入会话产物目录**：将契约写入 `<appData>/brain/<conversation-id>/spec.md`（若同会话已有其他主题产物，则改写 `<slug>-spec.md` 防覆盖）。正文中将已锁定条款与豁免项显式分离：锁定条款具备阻断效力，未锁定纯主观润色归非阻塞建议。
+3. **写入会话产物目录**：将契约写入 `<appData>/brain/<conversation-id>/spec.md`（若同会话已有其他主题产物，则改写 `<slug>-spec.md` 防覆盖）。正文中将已锁定条款与豁免项显式分离：锁定条款具备阻断效力，未锁定纯主观润色归非阻塞建议。上游 `/agy-dev:grilling` 产出的已定决策与锁定术语写入第 1、3 节，验收缝隙写入第 5 节，已确认待落盘的 `docs/adr/NNN-<slug>.md` 与 `GLOSSARY.md` 变更列入第 4 节「预期改动文件」，防 `/compact` 丢失。
 
 ```markdown
 ## 1. 目标与范围

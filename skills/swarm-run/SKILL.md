@@ -1,30 +1,30 @@
 ---
 name: swarm-run
-description: "Executes pure build+review implementation in Antigravity from a /agy-dev:to-spec artifact or settled session plan (grilling, /plan, ui-audit, roadmap slices, or bug diagnoses), enforcing locked repo norms via single-module subagent review or parallel /swarm workers. 用于规划或需求收敛后进入编码与独立审查；勿用于需求追问、长期路线图规划或迁移 devloop 仓库。"
+description: "Executes pure build+review implementation in Antigravity from a /agy-dev:to-spec artifact or settled session plan (/agy-dev:grilling, /plan, ui-audit, roadmap slices, or bug diagnoses), enforcing locked repo norms via single-module subagent review or parallel /swarm workers. 用于规划或需求收敛后进入编码与独立审查；勿用于需求追问、长期路线图规划或迁移 devloop 仓库。"
 ---
 
 # swarm-run · AGY 原生实现与独立审查
 
-围绕纯 `build + review` 完成代码实现、仓库规范遵循与独立验收；支持读取 `/agy-dev:to-spec` 产出的 `Spec: <path>`，也支持直接消费当前会话内 `grilling`、`/plan`、`ui-audit`、路线图切片或排障结论。
+围绕纯 `build + review` 完成代码实现、仓库规范遵循与独立验收；支持读取 `/agy-dev:to-spec` 产出的 `Spec: <path>`，也支持直接消费当前会话内 `/agy-dev:grilling`、`/plan`、`ui-audit`、路线图切片或排障结论。
 
 启动多模块并行编码时使用宿主 `swarm` 工具集，并按 `swarm_pane` 约定在对应工位 `<appData>/brain/<conversation id>/` 维护 `plan.json` 与 `Screenshot: <absolute path> | <不超过10词说明>` 时间线截图，保持仓库零临时产物写入。
 
 ## Workflow
 
-1. **载入契约与规范锁定**：若上下文提供 `Spec: <path>`，直读其目标、豁免项、锁定规范与验收命令；若直接从当前会话进入且无前置 spec，则现场快扫 `DESIGN.md`、`CODING_STANDARDS.md`、`docs/adr/*.md`、目标目录 `AGENTS.md` 与 `.agents/rules/*.md`（缺省静默跳过），将适用条款与用户豁免项内联写进后续全部 `brief`（锁定条款作阻断项，未锁定主观润色归非阻塞建议）。
+1. **载入契约与规范锁定**：若上下文提供 `Spec: <path>`，直读其目标、豁免项、锁定规范与验收命令；若直接从当前会话进入且无前置 spec，则现场快扫 `DESIGN.md`、`CODING_STANDARDS.md`、`GLOSSARY.md`、`docs/adr/*.md`、目标目录 `AGENTS.md` 与 `.agents/rules/*.md`（缺省静默跳过），将适用条款与用户豁免项内联写进后续全部 `brief`（锁定条款作阻断项，未锁定主观润色归非阻塞建议）。
 2. **范围分流与分支基线**：存在 Git 仓库时切出独立集成分支 `feat/<主题>` 并记录 `split_base_sha`；无 Git 临时目录原地推进。仅在存量高风险改动边界存疑或指定模型无精确匹配时停下确认，其余默认直跑。
 
 ### 路线 A：单文件或强耦合单模块（直改 + 子代理独立审查）
 
 1. 主会话直接完成编码与真实运行验证，在汇报中说明跳过多编码工位的原因。
-2. 派审前锁定快照：有 Git 仓库时先在 `feat/<主题>` 提交一次本地变更并记录 `HEAD` SHA（无 Git 目录记录目标文件校验指纹）；仅纯文案或一两行拼写微调豁免独立审查。
+2. 派审前锁定快照：有 Git 仓库时先在 `feat/<主题>` 提交一次本地变更并记录 `HEAD` SHA（无 Git 目录记录目标文件校验指纹）；若契约或 `/agy-dev:grilling` 摘要含已确认的候选 `docs/adr/NNN-*.md` 或 `GLOSSARY.md` 更新，在此次提交一并落盘；仅纯文案或一两行拼写微调豁免独立审查。
 3. 派生 1 名干净、具备命令执行权限的新子代理（如 `self`，跳过无壳沙盒 `research` 代理），传入目标范围、锁定规范、用户豁免项、只读禁止改盘约束，以及按需传入 `references/fault-checklist.md` 绝对路径。
 4. 审查结束后核验 `git status --porcelain` 为空且 `git rev-parse HEAD` 等于派审前 SHA（无 Git 目录复核文件指纹一致），确认零篡改。
 
 ### 路线 B：多模块可并行切片（原生 `/swarm` 编队）
 
-1. **切片并行**：拆出 2~3 个互斥文件切片派给 `workspace:"share"` 编码工位，在 `brief` 内联契约、锁定规范与验收命令；工位仅改独占文件、真跑构建与单测并在工作区提交，回传分支、SHA、改动文件、命令与退出码。
-2. **核验、合流与销毁**：逐个核验工位 `git status --porcelain` 为空且 `git diff --name-status <split_base_sha>..<worker_sha>` 零越界后合入 `feat/<主题>`，用 `git log` 确认提交落库再立即 `kill` 全部编码工位。
+1. **切片并行**：拆出 2~3 个互斥文件切片派给 `workspace:"share"` 编码工位，在 `brief` 内联契约、锁定规范与验收命令；工位仅改独占文件（严禁修改 `docs/adr/`、`GLOSSARY.md`、`DESIGN.md` 等公共文档）、真跑构建与单测并在工作区提交，回传分支、SHA、改动文件、命令与退出码。
+2. **核验、合流与销毁**：逐个核验工位 `git status --porcelain` 为空且 `git diff --name-status <split_base_sha>..<worker_sha>` 零越界后合入 `feat/<主题>`，用 `git log` 确认提交落库再立即 `kill` 全部编码工位。若有已确认的候选 `docs/adr/NNN-*.md` 或 `GLOSSARY.md` 更新，合流销毁编码工位后、派发 `reviewer` 前由主控单写者落盘提交至 `feat/<主题>`。
 3. **从零独立审查**：记录当前 `HEAD`，从零新建 1 名只读 `reviewer`（`workspace:"inherit"`，严禁 `fork` 主控）；仅认现场实跑、真实 diff 与时间线截图；结束后核验 `git status --porcelain` 为空且 `HEAD` 未变化。
 4. **返工与熔断**：命中阻断 P1 时，局部单点由主控就地修完提交后复验；跨模块大改从最新 `HEAD` 起新命名 `share` 修复工位合流销毁后复验；满 2~3 轮或连续两轮同错即熔断交人工裁决。
 

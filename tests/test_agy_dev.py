@@ -160,6 +160,14 @@ class ValidatePluginTests(unittest.TestCase):
         proc = _run_py(VALIDATE_SCRIPT, "--root", str(REPO_ROOT), "--skip-agy")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
+    def test_five_skills_grilling_refs_and_readme_table(self) -> None:
+        skill_names = {p.name for p in (REPO_ROOT / "skills").iterdir() if p.is_dir()}
+        self.assertEqual(skill_names, {"grilling", "swarm-migrate", "swarm-retro", "swarm-run", "to-spec"})
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("| `/agy-dev:grilling` |", readme)
+        self.assertTrue((REPO_ROOT / "skills" / "grilling" / "references" / "engineering-lenses.md").is_file())
+        self.assertTrue((REPO_ROOT / "skills" / "grilling" / "references" / "grill-modes.md").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()
