@@ -32,7 +32,7 @@ description: "Executes pure build+review implementation in Antigravity from a /a
 
 | 维度 | 约束 |
 | --- | --- |
-| 模型选择 | 编码工位默认省略 `model` 沿用主控模型；指定特定模型、为审查员选强/视觉模型或切换模型前，先调 `swarm{action:"models"}` 核对精确标识 |
+| 模型选择 | 编码工位默认选用 `Hydrogen High`（派发前先调 `swarm{action:"models"}` 核对精确标识，无精确匹配时停下确认）；审查员与审查子代理默认省略 `model` 继承主会话模型（用户显式指定特定或视觉模型时再核对切换） |
 | 端口与进程 | 并发切片须起服时在 `brief` 分配互不重叠端口与独立浏览器会话名，同命令退出前清理子进程，禁用裸后台 `&`；审查阶段单线程运行 |
 | 工作树卫生 | 运行 Python 测试附带 `PYTHONDONTWRITEBYTECODE=1`，交付前清理 `__pycache__` 等未跟踪临时产物，确保 `git status --porcelain` 为空 |
 | 分支与交接 | 有 Git 仓库默认停在 `feat/<主题>` 待抽检，验收通过后交由 `/agy-dev:swarm-ship` 完成合主干、PR 交接或发版；无 Git 原型在交付摘要末尾附三行「选了啥 / 毙了啥 / 为啥」 |

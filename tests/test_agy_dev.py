@@ -683,6 +683,8 @@ class ValidatePluginTests(unittest.TestCase):
         route_b = swarm_run.split("### 路线 B", 1)[1].split("### 模型、端口与交付规则", 1)[0]
         self.assertIn("VERIFICATION.md", route_a)
         self.assertIn("VERIFICATION.md", route_b)
+        self.assertIn("Hydrogen High", swarm_run)
+        self.assertIn("继承主会话模型", swarm_run)
 
     def test_verification_handoff_in_to_spec_and_swarm_run(self) -> None:
         to_spec = (REPO_ROOT / "skills" / "to-spec" / "SKILL.md").read_text(encoding="utf-8")
