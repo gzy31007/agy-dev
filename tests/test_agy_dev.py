@@ -201,6 +201,92 @@ class ExtractFrictionTests(unittest.TestCase):
                 5: ("status_failed", None),
             })
 
+    def test_excludes_benign_running_and_preserves_main_hard_errors_under_child_overflow(self) -> None:
+        main_id = "88888888-8888-4888-8888-888888888888"
+        children = [f"99999999-9999-4999-8999-99999999990{i}" for i in range(1, 7)]
+        with tempfile.TemporaryDirectory() as td:
+            brain = Path(td)
+            _write_transcript(brain, main_id, [
+                {"step_index": 1, "type": "GENERIC", "content": "workers: " + " ".join(children)},
+                {"step_index": 2, "type": "COMMAND", "exit_code": 124, "content": "command timed out"},
+                {"step_index": 3, "type": "TOOL", "error": "EADDRINUSE port collision", "content": "bind failed"},
+                {"step_index": 4, "type": "COMMAND", "exit_code": 128, "content": "git worktree checkout failed"},
+                {"step_index": 5, "type": "GENERIC", "content": "Checks: 1/2 passed, 1 failed\n## [FAIL (exit 1)] pnpm check"},
+                {"step_index": 6, "type": "GENERIC", "status": "RUNNING", "content": "async build still running"},
+            ])
+            for idx, cid in enumerate(children, 1):
+                rows = [
+                    {"step_index": 1, "type": "GENERIC", "status": "RUNNING", "content": f"worker {idx} running"},
+                    {"step_index": 2, "type": "GENERIC", "status": "RUNNING", "content": f"worker {idx} polling"},
+                ]
+                if idx == 1:
+                    rows.append({"step_index": 3, "type": "COMMAND", "exit_code": 1, "content": "worker 1 test failed"})
+                for step in range(4, 14):
+                    rows.append({
+                        "step_index": step,
+                        "type": "PLANNER_RESPONSE",
+                        "content": f"worker {idx} step {step}: discussing FAIL retry strategy",
+                    })
+                _write_transcript(brain, cid, rows)
+
+            proc = _run_py(EXTRACT_SCRIPT, "--conversation-id", main_id, "--brain-root", str(brain), "--limit", "20")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            data = json.loads(proc.stdout)
+            events = data["events"]
+            self.assertEqual(len(events), 20, data)
+            self.assertFalse(any(ev["kind"] == "status_running" for ev in events), events)
+            main_steps = {ev["step"] for ev in events if ev["conv_id"] == main_id}
+            self.assertEqual(main_steps, {2, 3, 4, 5}, events)
+            self.assertTrue(
+                any(ev["conv_id"] == children[0] and ev["kind"] == "nonzero_exit" for ev in events),
+                events,
+            )
+            soft_by_child = {
+                cid: sum(1 for ev in events if ev["conv_id"] == cid and ev["kind"] == "review_or_rework_signal")
+                for cid in children
+            }
+            self.assertTrue(all(count >= 2 for count in soft_by_child.values()), soft_by_child)
+
+    def test_prioritizes_hard_errors_over_soft_signals_and_fair_quota_when_hard_overflows(self) -> None:
+        single_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        with tempfile.TemporaryDirectory() as td:
+            brain = Path(td)
+            rows = [
+                {"step_index": 1, "type": "TOOL", "error": "boom 1", "content": "early tool error"},
+                {"step_index": 2, "type": "COMMAND", "exit_code": 2, "content": "early exit error"},
+            ] + [
+                {"step_index": s, "type": "PLANNER_RESPONSE", "content": f"step {s} REWORK note"}
+                for s in range(3, 25)
+            ]
+            _write_transcript(brain, single_id, rows)
+            proc = _run_py(EXTRACT_SCRIPT, "--conversation-id", single_id, "--brain-root", str(brain), "--limit", "5")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            steps = [ev["step"] for ev in json.loads(proc.stdout)["events"]]
+            self.assertEqual(steps, [1, 2, 22, 23, 24])
+
+        main_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        children = [f"cccccccc-cccc-4ccc-8ccc-ccccccccccc{i}" for i in range(1, 5)]
+        with tempfile.TemporaryDirectory() as td:
+            brain = Path(td)
+            main_rows = [{"step_index": 1, "type": "GENERIC", "content": " ".join(children)}] + [
+                {"step_index": s, "type": "COMMAND", "exit_code": 1, "content": f"main fail {s}"}
+                for s in range(2, 12)
+            ]
+            _write_transcript(brain, main_id, main_rows)
+            for idx, cid in enumerate(children, 1):
+                _write_transcript(brain, cid, [
+                    {"step_index": s, "type": "COMMAND", "exit_code": 1, "content": f"child {idx} fail {s}"}
+                    for s in range(1, 9)
+                ])
+            proc = _run_py(EXTRACT_SCRIPT, "--conversation-id", main_id, "--brain-root", str(brain), "--limit", "10")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            events = json.loads(proc.stdout)["events"]
+            self.assertEqual(len(events), 10)
+            main_kept = [ev for ev in events if ev["conv_id"] == main_id]
+            self.assertEqual(len(main_kept), 5)
+            for cid in children:
+                self.assertGreaterEqual(sum(1 for ev in events if ev["conv_id"] == cid), 1)
+
 
 class ScanDevloopTests(unittest.TestCase):
     def _init_git(self, repo: Path) -> None:
@@ -794,6 +880,18 @@ class ValidatePluginTests(unittest.TestCase):
         self.assertIn("waiting", route_b)
         self.assertIn("git -C <worker_worktree> rev-parse HEAD", route_b)
         self.assertIn("分支 ref", route_b)
+
+    def test_to_spec_and_swarm_run_verify_paths_and_impacted_tests_before_scope_freeze(self) -> None:
+        to_spec = (REPO_ROOT / "skills" / "to-spec" / "SKILL.md").read_text(encoding="utf-8")
+        swarm_run = (REPO_ROOT / "skills" / "swarm-run" / "SKILL.md").read_text(encoding="utf-8")
+        route_b = swarm_run.split("### 路线 B", 1)[1].split("### 模型、端口与交付规则", 1)[0]
+
+        self.assertIn("只读盘面核查", to_spec)
+        self.assertIn("[新建]", to_spec)
+        self.assertIn("测试与夹具目录", to_spec)
+        self.assertIn("存在性核验", route_b)
+        self.assertIn("[新建]", route_b)
+        self.assertIn("测试与夹具目录", route_b)
 
     def test_verification_handoff_in_to_spec_and_swarm_run(self) -> None:
         to_spec = (REPO_ROOT / "skills" / "to-spec" / "SKILL.md").read_text(encoding="utf-8")

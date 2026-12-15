@@ -26,6 +26,64 @@ BG_HANDOFF_RE = re.compile(r"Tool is running as a background task with task id:"
 EXIT_RE = re.compile(r"Command exited with code (\d+)|\[FAIL \(exit (\d+)\)\]")
 BATCH_FAIL_RE = re.compile(r"\bChecks:\s*\d+/\d+\s+passed,\s*[1-9]\d*\s+failed\b")
 BRAIN_SUBDIRS = ("antigravity", "antigravity-cli", "antigravity-ide")
+HARD_KINDS = {"tool_error", "nonzero_exit", "batch_check_failed"}
+
+
+def _is_hard_event(ev: dict) -> bool:
+    """Return True for hard error/failure signals that outrank soft keyword matches."""
+    kind = str(ev.get("kind") or "")
+    return kind in HARD_KINDS or kind.startswith("status_")
+
+
+def _allocate_fair(buckets: list[list[dict]], budget: int) -> list[list[dict]]:
+    """Allocate up to budget items across conversation buckets (index 0 is main)."""
+    if budget <= 0:
+        return [[] for _ in buckets]
+    if sum(len(b) for b in buckets) <= budget:
+        return [list(b) for b in buckets]
+
+    quotas = [0] * len(buckets)
+    remaining = budget
+    if buckets and buckets[0]:
+        main_cap = min(len(buckets[0]), max(1, (budget + 1) // 2))
+        quotas[0] = main_cap
+        remaining -= main_cap
+
+    # Distribute remaining slots fairly across child sessions first; return any surplus to main.
+    child_indices = list(range(1, len(buckets)))
+    while remaining > 0 and child_indices:
+        progressed = False
+        for idx in child_indices:
+            if remaining == 0:
+                break
+            if quotas[idx] < len(buckets[idx]):
+                quotas[idx] += 1
+                remaining -= 1
+                progressed = True
+        if not progressed:
+            break
+
+    if remaining > 0 and buckets:
+        extra_main = min(len(buckets[0]) - quotas[0], remaining)
+        quotas[0] += extra_main
+
+    return [b[-q:] if q > 0 else [] for b, q in zip(buckets, quotas)]
+
+
+def _select_events(per_conv: list[list[dict]], limit: int) -> list[dict]:
+    """Select up to limit events: hard signals first, fair per-conversation quotas."""
+    hard_buckets = [[e for e in evs if _is_hard_event(e)] for evs in per_conv]
+    soft_buckets = [[e for e in evs if not _is_hard_event(e)] for evs in per_conv]
+    picked_hard = _allocate_fair(hard_buckets, limit)
+    used = sum(len(b) for b in picked_hard)
+    picked_soft = _allocate_fair(soft_buckets, limit - used)
+
+    selected: list[dict] = []
+    for raw_evs, h_evs, s_evs in zip(per_conv, picked_hard, picked_soft):
+        chosen_ids = {id(e) for e in h_evs} | {id(e) for e in s_evs}
+        if chosen_ids:
+            selected.extend(e for e in raw_evs if id(e) in chosen_ids)
+    return selected
 
 
 def _candidate_brain_dirs(brain_root: Path | None, home: Path | None = None) -> list[Path]:
@@ -65,7 +123,7 @@ def find_transcript(conv_id: str, brain_root: Path | None, home: Path | None = N
     return None
 
 
-def scan_transcript(path: Path, conv_id: str, limit: int) -> tuple[list[dict], set[str]]:
+def scan_transcript(path: Path, conv_id: str, limit: int | None = None) -> tuple[list[dict], set[str]]:
     """Extract error, nonzero-exit, and review-signal entries plus referenced UUIDs."""
     events, refs = [], set()
     for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -96,13 +154,13 @@ def scan_transcript(path: Path, conv_id: str, limit: int) -> tuple[list[dict], s
             "tool_error" if error else
             "nonzero_exit" if isinstance(exit_code, int) and exit_code != 0 else
             "batch_check_failed" if (not is_benign_tool_output and BATCH_FAIL_RE.search(content)) else
-            f"status_{status.lower()}" if status and status not in ("DONE", "OK") and not is_bg_handoff else
+            f"status_{status.lower()}" if status and status not in ("DONE", "OK", "RUNNING") else
             "review_or_rework_signal" if (entry_type in ("GENERIC", "PLANNER_RESPONSE") and not is_benign_tool_output and SIGNAL_RE.search(cleaned)) else
             None
         )
         if kind:
             events.append({"conv_id": conv_id, "step": obj.get("step_index"), "kind": kind, "exit_code": exit_code, "error": error[:160], "snippet": " ".join(content.split())[:220]})
-    return (events[-limit:] if limit > 0 else []), refs
+    return (_select_events([events], limit) if limit and limit > 0 else events), refs
 
 
 def main() -> int:
@@ -122,15 +180,18 @@ def main() -> int:
         print(json.dumps({"error": "transcript not found", "conversation_id": args.conversation_id}, ensure_ascii=False))
         return 1
     actual_root, limit = main_path.parents[3], max(1, args.limit)
-    events, refs = scan_transcript(main_path, args.conversation_id, limit)
+    main_events, refs = scan_transcript(main_path, args.conversation_id)
     extra = {x.strip() for x in args.extra_ids.split(",") if x.strip()}
     children = []
+    per_conv = [main_events]
     for cid in sorted((refs | extra) - {args.conversation_id}):
         cp = find_transcript(cid, actual_root)
         if cp:
             children.append(cid)
-            events.extend(scan_transcript(cp, cid, limit)[0])
-    out = {"conversation_id": args.conversation_id, "brain_root": str(actual_root), "child_ids": children, "event_count": len(events), "events": events[-limit:]}
+            per_conv.append(scan_transcript(cp, cid)[0])
+    total_events = sum(len(evs) for evs in per_conv)
+    selected = _select_events(per_conv, limit)
+    out = {"conversation_id": args.conversation_id, "brain_root": str(actual_root), "child_ids": children, "event_count": total_events, "events": selected}
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0
