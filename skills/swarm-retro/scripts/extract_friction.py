@@ -6,14 +6,20 @@ import argparse, json, os, re, sys
 from pathlib import Path
 
 UUID_RE = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I)
-SIGNAL_RE = re.compile(r"\b(P1|FAIL|BLOCKED|REJECT|REWORK|TIMEOUT|TIMED OUT)\b|打回|熔断|阻断|超时", re.I)
+SIGNAL_RE = re.compile(
+    r"\b(P1(?:-\d+)?|FAIL|BLOCKED|REJECT|REWORK|TIMEOUT|TIMED OUT)\b"
+    r"|打回|(?:已|触发|进入|发生)\s*熔断|命中阻断|阻断(?:项|问题)|(?:命令|执行|请求|等待)超时",
+    re.I,
+)
 NEGATED_SIGNAL_RE = re.compile(
-    r"(?:零|无|没有|未发现|0\s*条?)\s*阻断(?:项|问题)?"
-    r"|阻断项(?:\s*[（(]P1[）)])?\s*[:：\n]\s*无"
+    r"(?:零|无|没有|未发现|0\s*条?)\s*(?:阻断(?:项|问题)?|P1(?:\s*阻断(?:项|问题)?)?|打回|返工|熔断)"
+    r"|阻断项(?:\s*[（(]P1[）)])?\*{0,2}\s*[:：\n]\s*无"
     r"|\"blockers\"\s*:\s*\[\s*\]",
     re.I,
 )
 READ_FILE_RE = re.compile(r"(?:^|\n)(?:Showing lines \d+-\d+ of \d+|Partial read \(lines \d+-\d+ of \d+\))")
+BATCH_SEARCH_RE = re.compile(r"(?:^|\n)## Query \d+ \[[^\]]+\]")
+BATCH_PASS_RE = re.compile(r"(?:^|\n)Checks:\s*(\d+)/\1\s+passed\b(?!,\s*[1-9]\d*\s+failed)")
 EXIT_RE = re.compile(r"Command exited with code (\d+)|\[FAIL \(exit (\d+)\)\]")
 BATCH_FAIL_RE = re.compile(r"\bChecks:\s*\d+/\d+\s+passed,\s*[1-9]\d*\s+failed\b")
 BRAIN_SUBDIRS = ("antigravity", "antigravity-cli", "antigravity-ide")
@@ -71,18 +77,21 @@ def scan_transcript(path: Path, conv_id: str, limit: int) -> tuple[list[dict], s
         if "extract_friction.py" in content or '"child_ids":' in content:
             continue
         entry_type = obj.get("type")
-        is_read_file_output = entry_type == "GENERIC" and bool(READ_FILE_RE.search(content[:240]))
+        head = content[:240]
+        is_benign_tool_output = entry_type == "GENERIC" and bool(
+            READ_FILE_RE.search(head) or BATCH_SEARCH_RE.search(head) or BATCH_PASS_RE.search(head)
+        )
         exit_code, error = obj.get("exit_code"), str(obj.get("error") or "").strip()
-        if exit_code is None and not is_read_file_output and (m := EXIT_RE.search(content)):
+        if exit_code is None and not is_benign_tool_output and (m := EXIT_RE.search(content)):
             exit_code = int(m.group(1) or m.group(2))
         status = str(obj.get("status") or "").upper()
-        cleaned = "" if is_read_file_output else NEGATED_SIGNAL_RE.sub("", content)
+        cleaned = "" if is_benign_tool_output else NEGATED_SIGNAL_RE.sub("", content)
         kind = (
             "tool_error" if error else
             "nonzero_exit" if isinstance(exit_code, int) and exit_code != 0 else
-            "batch_check_failed" if (not is_read_file_output and BATCH_FAIL_RE.search(content)) else
+            "batch_check_failed" if (not is_benign_tool_output and BATCH_FAIL_RE.search(content)) else
             f"status_{status.lower()}" if status and status not in ("DONE", "OK") else
-            "review_or_rework_signal" if (entry_type in ("GENERIC", "PLANNER_RESPONSE") and not is_read_file_output and SIGNAL_RE.search(cleaned)) else
+            "review_or_rework_signal" if (entry_type in ("GENERIC", "PLANNER_RESPONSE") and not is_benign_tool_output and SIGNAL_RE.search(cleaned)) else
             None
         )
         if kind:

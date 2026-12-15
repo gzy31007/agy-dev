@@ -23,16 +23,16 @@ description: "Executes pure build+review implementation in Antigravity from a /a
 
 ### 路线 B：多模块可并行切片（原生 `/swarm` 编队）
 
-1. **切片并行**：拆出 2~3 个互斥文件切片派给 `workspace:"share"` 编码工位，在 `brief` 内联契约、锁定规范与验收命令；工位仅改独占文件（严禁修改 `docs/adr/`、`GLOSSARY.md`、`DESIGN.md` 等公共文档）、真跑构建与单测并在工作区提交，回传分支、SHA、改动文件、命令与退出码。
-2. **核验、合流与销毁**：逐个核验工位 `git status --porcelain` 为空且 `git diff --name-status <split_base_sha>..<worker_sha>` 零越界后合入 `feat/<主题>`，用 `git log` 确认提交落库再立即 `kill` 全部编码工位。若有已确认的候选 `docs/adr/NNN-*.md` 或 `GLOSSARY.md` 更新，合流销毁编码工位后、派发 `reviewer` 前由主控单写者落盘提交至 `feat/<主题>`。
+1. **切片并行**：拆出 2~3 个互斥文件切片派给 `workspace:"share"` 编码工位，在 `brief` 内联契约、锁定规范、验收命令与交付闭环硬约束：工位仅改独占文件（严禁修改 `docs/adr/`、`GLOSSARY.md`、`DESIGN.md` 等公共文档）、真跑构建与单测，验证通过后立即完成本地提交、通过 `git rev-parse HEAD` 原样复制完整 40 位 SHA（严禁手抄或截断），并立刻在板面发 `@coordinator [done]` 回传分支、完整 SHA、改动文件、命令与退出码，严禁未提交或未回报就停在 `waiting`。
+2. **核验、合流与销毁**：逐个核验工位 `git status --porcelain` 为空；越界核验与合流前，主控一律直接执行 `git -C <worker_worktree> rev-parse HEAD`（或解析工位分支 ref）获取权威 `<worker_sha>`，勿直接信任板面消息正文里抄写的提交号；确认 `git diff --name-status <split_base_sha>..<worker_sha>` 零越界后合入 `feat/<主题>`，用 `git log` 确认提交落库再立即 `kill` 全部编码工位。若有已确认的候选 `docs/adr/NNN-*.md` 或 `GLOSSARY.md` 更新，合流销毁编码工位后、派发 `reviewer` 前由主控单写者落盘提交至 `feat/<主题>`。
 3. **从零独立审查**：记录当前 `HEAD`，从零新建 1 名只读 `reviewer`（`workspace:"inherit"`，严禁 `fork` 主控），在 `brief` 中显式传入目标范围、锁定规范、项目 `VERIFICATION.md`（路径或锁定条款，如有）与用户豁免项；仅认现场实跑、真实 diff 与时间线截图；结束后核验 `git status --porcelain` 为空且 `HEAD` 未变化。
-4. **返工与熔断**：命中阻断 P1 时，局部单点由主控就地修完提交后复验；跨模块大改从最新 `HEAD` 起新命名 `share` 修复工位合流销毁后复验；满 2~3 轮或连续两轮同错即熔断交人工裁决。
+4. **返工与熔断**：命中阻断 P1 时，局部单点由主控就地修完提交后复验；跨模块大改从最新 `HEAD` 起新命名 `share` 修复工位（沿用第 1~2 步交付闭环与权威 SHA 核验）合流销毁后复验；满 2~3 轮或连续两轮同错即熔断交人工裁决。
 
 ### 模型、端口与交付规则
 
 | 维度 | 约束 |
 | --- | --- |
-| 模型选择 | 编码工位默认省略 `model` 沿用主控模型；指定特定模型、为审查员选强/视觉模型或切换模型前，先调 `swarm{action:"models"}` 核对精确标识 |
+| 模型选择 | 编码工位默认选用 `Hydrogen High`（派发前先调 `swarm{action:"models"}` 核对精确标识，无精确匹配时停下确认）；审查员与审查子代理默认省略 `model` 继承主会话模型（用户显式指定特定或视觉模型时再核对切换） |
 | 端口与进程 | 并发切片须起服时在 `brief` 分配互不重叠端口与独立浏览器会话名，同命令退出前清理子进程，禁用裸后台 `&`；审查阶段单线程运行 |
 | 工作树卫生 | 运行 Python 测试附带 `PYTHONDONTWRITEBYTECODE=1`，交付前清理 `__pycache__` 等未跟踪临时产物，确保 `git status --porcelain` 为空 |
 | 分支与交接 | 有 Git 仓库默认停在 `feat/<主题>` 待抽检，验收通过后交由 `/agy-dev:swarm-ship` 完成合主干、PR 交接或发版；无 Git 原型在交付摘要末尾附三行「选了啥 / 毙了啥 / 为啥」 |
@@ -47,3 +47,4 @@ description: "Executes pure build+review implementation in Antigravity from a /a
 - 单模块直改后必须先本地提交锁定 `HEAD` 再派审，脏树派审无法通过 `git status` 检测静默改码。
 - 单模块审查必须使用可运行命令与浏览器的干净子代理，避免无壳沙盒代理跳过真实验证。
 - `kill` 会永久销毁 `share` 工作区，必须先合流并用 `git log` 确认落库再执行 `kill`。
+- 路线 B 编码工位 `brief` 须明示交付闭环，主控合流前一律以工位工作树 `rev-parse HEAD` 或分支 ref 为准，勿直接采用消息正文抄写的 SHA。
