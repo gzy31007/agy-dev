@@ -917,6 +917,46 @@ class ValidatePluginTests(unittest.TestCase):
         self.assertIn("Prototype", swarm_run)
         self.assertIn("选定实现路线", swarm_run)
 
+    def test_swarm_run_integrator_neon_high_and_coordinator_boundaries(self) -> None:
+        swarm_run = (REPO_ROOT / "skills" / "swarm-run" / "SKILL.md").read_text(encoding="utf-8")
+        route_b = swarm_run.split("### 路线 B", 1)[1].split("### 模型、端口与交付规则", 1)[0]
+        model_rules = swarm_run.split("### 模型、端口与交付规则", 1)[1]
+
+        self.assertIn("research", swarm_run)
+        self.assertIn("文件路径、关键接口/符号与受影响测试", swarm_run)
+        self.assertIn("integrator", route_b)
+        self.assertIn("Neon High", route_b)
+        self.assertIn("git -C <integrator_worktree> rev-parse HEAD", route_b)
+        self.assertIn("git merge --ff-only <integrator_sha>", route_b)
+        self.assertIn("严禁在合流提交落库前提前 `kill` 开发工位", route_b)
+        self.assertIn("单文件、原因明确、几行即可改完且无需翻查大报错日志", route_b)
+        self.assertIn("2 个及以上文件", route_b)
+        self.assertIn("普通编码工位默认选用 `Hydrogen High`", model_rules)
+        self.assertIn("合流集成工位 `integrator` 默认选用 `Neon High`", model_rules)
+
+    def test_grilling_and_debug_fix_tiered_delegation_and_noise_control(self) -> None:
+        grilling_skill = (REPO_ROOT / "skills" / "grilling" / "SKILL.md").read_text(encoding="utf-8")
+        eng_lenses = (REPO_ROOT / "skills" / "grilling" / "references" / "engineering-lenses.md").read_text(encoding="utf-8")
+        debug_skill = (REPO_ROOT / "skills" / "debug-fix" / "SKILL.md").read_text(encoding="utf-8")
+        debug_playbook = (REPO_ROOT / "skills" / "debug-fix" / "references" / "debug-playbook.md").read_text(encoding="utf-8")
+
+        for doc in (grilling_skill, eng_lenses):
+            self.assertIn("3~4 个小文件", doc)
+            self.assertIn("5 个业务文件", doc)
+            self.assertIn("research", doc)
+            self.assertIn("现状事实、关键文件路径与行号、与口述的矛盾点", doc)
+            self.assertIn("增量核查", doc)
+
+        for doc in (debug_skill, debug_playbook):
+            self.assertIn("research", doc)
+            self.assertIn("self", doc)
+            self.assertIn("最小失败证据", doc)
+            self.assertIn("最小失败堆栈", doc)
+            self.assertIn("关键截图路径", doc)
+
+        self.assertNotIn("/compact", debug_playbook)
+        self.assertEqual(debug_skill.count("/compact"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
