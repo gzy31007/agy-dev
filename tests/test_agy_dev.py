@@ -103,15 +103,36 @@ class ExtractFrictionTests(unittest.TestCase):
                     "type": "GENERIC",
                     "content": "Checks: 1/2 passed, 1 failed\n## [FAIL (exit 2)] smoke_scan_devloop",
                 },
+                {
+                    "step_index": 6,
+                    "type": "GENERIC",
+                    "content": "Created At: 2026-12-15\n## Query 1 [glob] skills/*/SKILL.md\n1: 熔断 FAIL BLOCKED",
+                },
+                {
+                    "step_index": 7,
+                    "type": "GENERIC",
+                    "content": "Created At: 2026-12-15\nChecks: 11/11 passed (wall: 900ms)\n## [PASS] test_blocked_case\nBLOCKED",
+                },
+                {
+                    "step_index": 8,
+                    "type": "PLANNER_RESPONSE",
+                    "content": "设计原则：三次失败熔断与分流门槛；审查结论 **阻断项（P1）**：无，PASS（无阻断项）。",
+                },
+                {
+                    "step_index": 9,
+                    "type": "PLANNER_RESPONSE",
+                    "content": "连续两轮同错，已熔断交人工裁决。",
+                },
             ])
             proc = _run_py(EXTRACT_SCRIPT, "--conversation-id", main_id, "--brain-root", str(brain))
             self.assertEqual(proc.returncode, 0, proc.stderr)
             data = json.loads(proc.stdout)
-            self.assertEqual(data["event_count"], 2, data)
+            self.assertEqual(data["event_count"], 3, data)
             by_step = {ev["step"]: (ev["kind"], ev["exit_code"]) for ev in data["events"]}
             self.assertEqual(by_step, {
                 4: ("batch_check_failed", None),
                 5: ("nonzero_exit", 2),
+                9: ("review_or_rework_signal", None),
             })
 
     def test_discovers_multi_profile_brain_root_automatically(self) -> None:
