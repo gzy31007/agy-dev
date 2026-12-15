@@ -610,25 +610,58 @@ class ValidatePluginTests(unittest.TestCase):
         proc = _run_py(VALIDATE_SCRIPT, "--root", str(REPO_ROOT), "--skip-agy")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
-    def test_eight_skills_refs_readme_and_lint_sync(self) -> None:
+    def test_nine_skills_refs_readme_and_lint_sync(self) -> None:
         skill_names = {p.name for p in (REPO_ROOT / "skills").iterdir() if p.is_dir()}
         self.assertEqual(
             skill_names,
-            {"create-verification", "grilling", "skill-authoring", "swarm-migrate", "swarm-retro", "swarm-run", "swarm-ship", "to-spec"},
+            {
+                "create-verification",
+                "debug-fix",
+                "grilling",
+                "skill-authoring",
+                "swarm-migrate",
+                "swarm-retro",
+                "swarm-run",
+                "swarm-ship",
+                "to-spec",
+            },
         )
         readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("| `/agy-dev:grilling` |", readme)
         self.assertIn("| `/agy-dev:create-verification` |", readme)
+        self.assertIn("| `/agy-dev:debug-fix` |", readme)
         self.assertIn("| `/agy-dev:swarm-ship` |", readme)
         self.assertIn("| `/agy-dev:skill-authoring` |", readme)
         self.assertTrue((REPO_ROOT / "skills" / "grilling" / "references" / "engineering-lenses.md").is_file())
         self.assertTrue((REPO_ROOT / "skills" / "grilling" / "references" / "grill-modes.md").is_file())
+        self.assertTrue((REPO_ROOT / "skills" / "debug-fix" / "references" / "debug-playbook.md").is_file())
         self.assertTrue((REPO_ROOT / "skills" / "create-verification" / "assets" / "verification-template.md").is_file())
         self.assertTrue(VERIFY_SOP_SCRIPT.is_file())
         self.assertTrue(PREFLIGHT_SHIP_SCRIPT.is_file())
         root_lint = (REPO_ROOT / "scripts" / "lint_skill.py").read_bytes()
         skill_lint = (REPO_ROOT / "skills" / "skill-authoring" / "scripts" / "lint_skill.py").read_bytes()
         self.assertEqual(root_lint, skill_lint)
+
+    def test_debug_fix_skill_and_swarm_run_review_verification_handoff(self) -> None:
+        debug_skill = (REPO_ROOT / "skills" / "debug-fix" / "SKILL.md").read_text(encoding="utf-8")
+        to_spec = (REPO_ROOT / "skills" / "to-spec" / "SKILL.md").read_text(encoding="utf-8")
+        swarm_run = (REPO_ROOT / "skills" / "swarm-run" / "SKILL.md").read_text(encoding="utf-8")
+
+        self.assertIn("disable-model-invocation: true", debug_skill)
+        self.assertIn("references/debug-playbook.md", debug_skill)
+        self.assertIn("先报诊单再动手", debug_skill)
+        self.assertIn("/agy-dev:grilling", debug_skill)
+        self.assertIn("/agy-dev:to-spec", debug_skill)
+        self.assertIn("/agy-dev:swarm-run", debug_skill)
+        self.assertIn("/agy-dev:create-verification", debug_skill)
+        self.assertIn("严禁拿项目 `VERIFICATION.md` 的常规冒烟套路", debug_skill)
+        self.assertIn("/agy-dev:debug-fix", to_spec)
+        self.assertIn("/agy-dev:debug-fix", swarm_run)
+
+        route_a = swarm_run.split("### 路线 A", 1)[1].split("### 路线 B", 1)[0]
+        route_b = swarm_run.split("### 路线 B", 1)[1].split("### 模型、端口与交付规则", 1)[0]
+        self.assertIn("VERIFICATION.md", route_a)
+        self.assertIn("VERIFICATION.md", route_b)
 
     def test_verification_handoff_in_to_spec_and_swarm_run(self) -> None:
         to_spec = (REPO_ROOT / "skills" / "to-spec" / "SKILL.md").read_text(encoding="utf-8")

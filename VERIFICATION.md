@@ -34,7 +34,7 @@ agy plugin validate --strict --json .
 ## 项目专属高风险不变量
 
 1. **双份 linter 字节级同步**：`scripts/lint_skill.py` 与 `skills/skill-authoring/scripts/lint_skill.py` 必须保持字节完全一致，修改任一文件后须同步更新另一份。
-2. **零全局规则注入**：保持 `agy plugin validate --strict --json .` 返回 `components.rules == 0` 与 `components.skills == 8`；根目录禁止新建 `AGENTS.md` 或 `.agents/skills/`（其余契约条款见 `.agents/rules/agy-dev-repo.md`）。
+2. **零全局规则注入**：保持 `agy plugin validate --strict --json .` 返回 `components.rules == 0` 与 `components.skills == 9`；根目录禁止新建 `AGENTS.md` 或 `.agents/skills/`（其余契约条款见 `.agents/rules/agy-dev-repo.md`）。
 3. **跨技能交接锚点一致**：修改 `skills/` 技能清单或跨技能契约词时，`README.md`、`skills/to-spec/SKILL.md`、`skills/swarm-run/SKILL.md` 与 `tests/test_agy_dev.py` 对应断言须同步一致。
 4. **异常分支自纠错退出码**：`skills/create-verification/scripts/verify_sop.py`、`skills/swarm-migrate/scripts/scan_devloop.py`、`skills/swarm-ship/scripts/preflight_ship.py` 遇到非法目录、脏工作区、基线分支阻断或校验失败时，必须返回非零退出码 `2` 并输出带 `fix` 字段的结构化 JSON。
 5. **工作区实跑卫生与全仓文档扫描**：运行 Python 命令附带 `PYTHONDONTWRITEBYTECODE=1`，交付前保持 `git status --porcelain` 无未跟踪临时产物；根目录 `VERIFICATION.md` 同步受 `scripts/validate_plugin.py` 扫描，写作与脱敏规范统一遵循 `.agents/rules/agy-dev-repo.md`。

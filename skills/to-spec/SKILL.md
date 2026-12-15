@@ -1,6 +1,6 @@
 ---
 name: to-spec
-description: "Synthesizes settled session plans (/agy-dev:grilling, /plan, ui-audit, roadmap slices, or bug diagnoses) and auto-detected repository standards into a single spec file in AGY session artifacts. 用于规划或需求收敛后、运行 /compact 或交付 /agy-dev:swarm-run 之前固化执行契约；勿用于需求追问、编码实现或直接修改仓库源码。"
+description: "Synthesizes settled session plans (/agy-dev:grilling, /plan, ui-audit, roadmap slices, or /agy-dev:debug-fix bug diagnoses) and auto-detected repository standards into a single spec file in AGY session artifacts. 用于规划或需求收敛后、运行 /compact 或交付 /agy-dev:swarm-run 之前固化执行契约；勿用于需求追问、编码实现或直接修改仓库源码。"
 ---
 
 # to-spec · 规划转单份执行契约
