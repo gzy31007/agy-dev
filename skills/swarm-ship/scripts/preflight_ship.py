@@ -161,14 +161,23 @@ def preflight_ship(
         )
 
     base_sha = ""
+    remote_base_ref = ""
+    remote_base_sha = ""
     commits_ahead = 0
     commits_behind = 0
+    remote_commits_ahead = 0
     changed_files: list[str] = []
+    remote_changed_files: list[str] = []
     commit_subjects: list[str] = []
     recommended_strategy = "squash"
 
     if base_branch:
         base_sha = _run_git(repo_root, "rev-parse", base_branch).stdout.strip()
+        remote_candidate = f"origin/{base_branch}"
+        remote_check = _run_git(repo_root, "rev-parse", "--verify", "--quiet", f"refs/remotes/{remote_candidate}")
+        if remote_check.returncode == 0:
+            remote_base_ref = remote_candidate
+            remote_base_sha = remote_check.stdout.strip()
         if current_branch == base_branch:
             if mode in {"merge", "pr"}:
                 blockers.append(
@@ -208,6 +217,49 @@ def preflight_ship(
             log_proc = _run_git(repo_root, "log", "--format=%s", f"{base_branch}..HEAD")
             commit_subjects = [ln for ln in log_proc.stdout.splitlines() if ln.strip()]
             secret_hits = _scan_added_diff_secrets(repo_root, base_branch)
+
+            if remote_base_ref:
+                r_counts = _run_git(repo_root, "rev-list", "--left-right", "--count", f"{remote_base_ref}...HEAD")
+                remote_commits_behind = 0
+                if r_counts.returncode == 0:
+                    r_parts = r_counts.stdout.strip().split()
+                    if len(r_parts) == 2:
+                        remote_commits_behind, remote_commits_ahead = int(r_parts[0]), int(r_parts[1])
+                r_diff = _run_git(repo_root, "diff", "--name-status", f"{remote_base_ref}..HEAD")
+                remote_changed_files = [ln for ln in r_diff.stdout.splitlines() if ln.strip()]
+                if mode == "pr":
+                    base_sync = _run_git(repo_root, "rev-list", "--left-right", "--count", f"{remote_base_ref}...{base_branch}")
+                    local_base_ahead = 0
+                    if base_sync.returncode == 0:
+                        b_parts = base_sync.stdout.strip().split()
+                        if len(b_parts) == 2:
+                            local_base_ahead = int(b_parts[1])
+                    if local_base_ahead > 0:
+                        blockers.append(
+                            {
+                                "code": "LOCAL_BASE_AHEAD_OF_REMOTE",
+                                "message": (
+                                    f"Local base '{base_branch}' is {local_base_ahead} commit(s) ahead of '{remote_base_ref}', "
+                                    f"so a PR against '{base_branch}' would carry {remote_commits_ahead} commit(s) "
+                                    f"and {len(remote_changed_files)} file(s) instead of {commits_ahead} commit(s)."
+                                ),
+                                "fix": (
+                                    f"Run 'git fetch origin', then either push '{base_branch}' first or rebase "
+                                    f"'{current_branch}' onto '{remote_base_ref}' "
+                                    f"('git rebase --onto {remote_base_ref} {base_branch} {current_branch}') before creating the PR."
+                                ),
+                            }
+                        )
+                    if remote_commits_behind > 0 and commits_behind == 0:
+                        blockers.append(
+                            {
+                                "code": "REMOTE_BASE_DIVERGED",
+                                "message": f"Remote base '{remote_base_ref}' is {remote_commits_behind} commit(s) ahead of '{current_branch}'.",
+                                "fix": f"Rebase or merge '{remote_base_ref}' into '{current_branch}', re-run verification, then retry.",
+                            }
+                        )
+                    secret_hits = sorted(set(secret_hits) | set(_scan_added_diff_secrets(repo_root, remote_base_ref)))
+
             if secret_hits:
                 blockers.append(
                     {
@@ -259,10 +311,14 @@ def preflight_ship(
         "base_branch": base_branch or "",
         "head_sha": head_sha,
         "base_sha": base_sha,
+        "remote_base_ref": remote_base_ref,
+        "remote_base_sha": remote_base_sha,
         "commits_ahead": commits_ahead,
         "commits_behind": commits_behind,
+        "remote_commits_ahead": remote_commits_ahead,
         "recommended_strategy": recommended_strategy,
         "changed_files": changed_files,
+        "remote_changed_files": remote_changed_files,
         "commit_subjects": commit_subjects,
         "version_files": _detect_version_files(repo_root),
         "tag": tag,

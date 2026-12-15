@@ -159,6 +159,48 @@ class ExtractFrictionTests(unittest.TestCase):
             self.assertEqual(Path(data["brain_root"]), prof_brain)
             self.assertEqual(data["event_count"], 1)
 
+    def test_filters_benign_edit_diffs_and_background_running_handoff(self) -> None:
+        main_id = "77777777-7777-4777-8777-777777777777"
+        with tempfile.TemporaryDirectory() as td:
+            brain = Path(td)
+            _write_transcript(brain, main_id, [
+                {
+                    "step_index": 1,
+                    "type": "GENERIC",
+                    "content": "Created At: 2026-12-15\nApplied edits to 1 file(s):\n- skills/swarm-run/SKILL.md: updated\n+ 命中阻断 P1 熔断",
+                },
+                {
+                    "step_index": 2,
+                    "type": "GENERIC",
+                    "content": "Made 1 replacement in /repo/test.py starting at line 10 (+2/-0 lines).\nBLOCKED FAIL",
+                },
+                {
+                    "step_index": 3,
+                    "type": "GENERIC",
+                    "status": "RUNNING",
+                    "content": "Created At: 2026-12-15\nTool is running as a background task with task id: abc/task-1\nTask Description: git push && gh pr create",
+                },
+                {
+                    "step_index": 4,
+                    "type": "GENERIC",
+                    "content": "Created At: 2026-12-15\nApplied edits to 1 file(s):\nVerify failed (exit 2)\nCommand exited with code 2",
+                },
+                {
+                    "step_index": 5,
+                    "type": "GENERIC",
+                    "status": "FAILED",
+                    "content": "Tool execution failed unexpectedly",
+                },
+            ])
+            proc = _run_py(EXTRACT_SCRIPT, "--conversation-id", main_id, "--brain-root", str(brain))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            data = json.loads(proc.stdout)
+            by_step = {ev["step"]: (ev["kind"], ev["exit_code"]) for ev in data["events"]}
+            self.assertEqual(by_step, {
+                4: ("nonzero_exit", 2),
+                5: ("status_failed", None),
+            })
+
 
 class ScanDevloopTests(unittest.TestCase):
     def _init_git(self, repo: Path) -> None:
@@ -313,6 +355,62 @@ class PreflightShipTests(unittest.TestCase):
             codes = {b["code"] for b in json.loads(proc.stdout)["blockers"]}
             self.assertIn("BASE_DIVERGED", codes)
             self.assertIn("SECRET_OR_LOCAL_PATH", codes)
+
+    def test_pr_blocks_local_base_ahead_of_remote_and_remote_diverged(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            origin = root / "origin.git"
+            repo = root / "repo"
+            other = root / "other"
+            subprocess.run(["git", "init", "--bare", "-b", "main", str(origin)], check=True, capture_output=True)
+            repo.mkdir()
+            self._init_repo_on_main(repo)
+            subprocess.run(["git", "remote", "add", "origin", str(origin)], cwd=str(repo), check=True, capture_output=True)
+            subprocess.run(["git", "push", "-u", "origin", "main"], cwd=str(repo), check=True, capture_output=True)
+
+            # Add an unpushed commit on local main (with a secret too) and branch from local main
+            leaked = "ghp" + "_unpushedlocalbase1234"
+            (repo / "local_main_only.txt").write_text(f"token={leaked}\n", encoding="utf-8")
+            self._commit_all(repo, "chore: unpushed local main commit")
+            subprocess.run(["git", "checkout", "-b", "feat/pr-scope"], cwd=str(repo), check=True, capture_output=True)
+            (repo / "feature.txt").write_text("clean feature\n", encoding="utf-8")
+            self._commit_all(repo, "feat: add feature")
+
+            proc_pr = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--mode", "pr")
+            self.assertEqual(proc_pr.returncode, 2, proc_pr.stdout + proc_pr.stderr)
+            pr_data = json.loads(proc_pr.stdout)
+            codes = {b["code"] for b in pr_data["blockers"]}
+            self.assertIn("LOCAL_BASE_AHEAD_OF_REMOTE", codes)
+            self.assertIn("SECRET_OR_LOCAL_PATH", codes)
+            self.assertEqual(pr_data["commits_ahead"], 1)
+            self.assertEqual(pr_data["remote_commits_ahead"], 2)
+            self.assertEqual(len(pr_data["remote_changed_files"]), 2)
+            for blocker in pr_data["blockers"]:
+                self.assertTrue(blocker.get("fix"))
+
+            # Local merge mode should NOT block on LOCAL_BASE_AHEAD_OF_REMOTE
+            proc_merge = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--mode", "merge")
+            self.assertEqual(proc_merge.returncode, 0, proc_merge.stdout + proc_merge.stderr)
+
+            # Reset local main to origin/main, advance origin/main from another clone, then fetch
+            subprocess.run(["git", "checkout", "main"], cwd=str(repo), check=True, capture_output=True)
+            subprocess.run(["git", "reset", "--hard", "origin/main"], cwd=str(repo), check=True, capture_output=True)
+            subprocess.run(["git", "checkout", "-b", "feat/stale-remote"], cwd=str(repo), check=True, capture_output=True)
+            (repo / "stale.txt").write_text("ok\n", encoding="utf-8")
+            self._commit_all(repo, "feat: before remote advance")
+
+            subprocess.run(["git", "clone", str(origin), str(other)], check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@users.noreply.github.com"], cwd=str(other), check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Tester"], cwd=str(other), check=True, capture_output=True)
+            (other / "upstream.txt").write_text("new on remote\n", encoding="utf-8")
+            self._commit_all(other, "chore: remote main advance")
+            subprocess.run(["git", "push", "origin", "main"], cwd=str(other), check=True, capture_output=True)
+
+            subprocess.run(["git", "fetch", "origin"], cwd=str(repo), check=True, capture_output=True)
+            proc_div = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--mode", "pr")
+            self.assertEqual(proc_div.returncode, 2, proc_div.stdout + proc_div.stderr)
+            div_codes = {b["code"] for b in json.loads(proc_div.stdout)["blockers"]}
+            self.assertIn("REMOTE_BASE_DIVERGED", div_codes)
 
 
 class VerifySopTests(unittest.TestCase):

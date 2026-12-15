@@ -20,6 +20,9 @@ NEGATED_SIGNAL_RE = re.compile(
 READ_FILE_RE = re.compile(r"(?:^|\n)(?:Showing lines \d+-\d+ of \d+|Partial read \(lines \d+-\d+ of \d+\))")
 BATCH_SEARCH_RE = re.compile(r"(?:^|\n)## Query \d+ \[[^\]]+\]")
 BATCH_PASS_RE = re.compile(r"(?:^|\n)Checks:\s*(\d+)/\1\s+passed\b(?!,\s*[1-9]\d*\s+failed)")
+EDIT_SUCCESS_RE = re.compile(r"(?:^|\n)(?:Applied edits to \d+ file\(s\):|Made \d+ replacement(?:s)? in )")
+VERIFY_FAIL_RE = re.compile(r"(?:^|\n)(?:Verify|Verification)\b.*(?:failed|exit(?:ed)?\s+(?:with\s+code\s+)?[1-9])", re.I)
+BG_HANDOFF_RE = re.compile(r"Tool is running as a background task with task id:")
 EXIT_RE = re.compile(r"Command exited with code (\d+)|\[FAIL \(exit (\d+)\)\]")
 BATCH_FAIL_RE = re.compile(r"\bChecks:\s*\d+/\d+\s+passed,\s*[1-9]\d*\s+failed\b")
 BRAIN_SUBDIRS = ("antigravity", "antigravity-cli", "antigravity-ide")
@@ -78,19 +81,22 @@ def scan_transcript(path: Path, conv_id: str, limit: int) -> tuple[list[dict], s
             continue
         entry_type = obj.get("type")
         head = content[:240]
-        is_benign_tool_output = entry_type == "GENERIC" and bool(
-            READ_FILE_RE.search(head) or BATCH_SEARCH_RE.search(head) or BATCH_PASS_RE.search(head)
+        status = str(obj.get("status") or "").upper()
+        is_bg_handoff = status == "RUNNING" and bool(BG_HANDOFF_RE.search(head))
+        is_benign_edit = bool(EDIT_SUCCESS_RE.search(head)) and not VERIFY_FAIL_RE.search(content)
+        is_benign_tool_output = (
+            (entry_type == "GENERIC" and bool(READ_FILE_RE.search(head) or BATCH_SEARCH_RE.search(head) or BATCH_PASS_RE.search(head) or is_benign_edit))
+            or is_bg_handoff
         )
         exit_code, error = obj.get("exit_code"), str(obj.get("error") or "").strip()
         if exit_code is None and not is_benign_tool_output and (m := EXIT_RE.search(content)):
             exit_code = int(m.group(1) or m.group(2))
-        status = str(obj.get("status") or "").upper()
         cleaned = "" if is_benign_tool_output else NEGATED_SIGNAL_RE.sub("", content)
         kind = (
             "tool_error" if error else
             "nonzero_exit" if isinstance(exit_code, int) and exit_code != 0 else
             "batch_check_failed" if (not is_benign_tool_output and BATCH_FAIL_RE.search(content)) else
-            f"status_{status.lower()}" if status and status not in ("DONE", "OK") else
+            f"status_{status.lower()}" if status and status not in ("DONE", "OK") and not is_bg_handoff else
             "review_or_rework_signal" if (entry_type in ("GENERIC", "PLANNER_RESPONSE") and not is_benign_tool_output and SIGNAL_RE.search(cleaned)) else
             None
         )
