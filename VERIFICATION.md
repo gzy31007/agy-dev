@@ -27,7 +27,7 @@ agy plugin validate --strict --json .
 | 形态 | 核心验证路径（完整相对路径命令） | 预期结果与必留证据 |
 | --- | --- | --- |
 | 插件与单技能校验（正向） | 运行 `PYTHONDONTWRITEBYTECODE=1 python3 scripts/validate_plugin.py` 与 `PYTHONDONTWRITEBYTECODE=1 python3 scripts/lint_skill.py skills/create-verification` | 退出码为 0、`PASSED`、`0 error(s), 0 warning(s)` 且 `components.rules == 0` |
-| 只读探测与校验脚本（正向） | 运行 `PYTHONDONTWRITEBYTECODE=1 python3 skills/create-verification/scripts/verify_sop.py probe --cwd .`、`PYTHONDONTWRITEBYTECODE=1 python3 skills/create-verification/scripts/verify_sop.py check --file VERIFICATION.md`、`PYTHONDONTWRITEBYTECODE=1 python3 skills/swarm-retro/scripts/extract_friction.py --help`，以及干净工作树下的 `PYTHONDONTWRITEBYTECODE=1 python3 skills/swarm-migrate/scripts/scan_devloop.py --cwd .` | 退出码均为 0；探测返回 `READY`、校验返回 `PASSED` 且 `issues` 为空、帮助信息正常输出 |
+| 只读探测与校验脚本（正向） | 运行 `PYTHONDONTWRITEBYTECODE=1 python3 skills/create-verification/scripts/verify_sop.py probe --cwd .`、`PYTHONDONTWRITEBYTECODE=1 python3 skills/create-verification/scripts/verify_sop.py check --file VERIFICATION.md`、`PYTHONDONTWRITEBYTECODE=1 python3 skills/swarm-retro/scripts/digest_transcript.py --help`，以及干净工作树下的 `PYTHONDONTWRITEBYTECODE=1 python3 skills/swarm-migrate/scripts/scan_devloop.py --cwd .` | 退出码均为 0；探测返回 `READY`、校验返回 `PASSED` 且 `issues` 为空、帮助信息正常输出 |
 | 门禁与异常拦截（反向拦截） | 前置条件：切至 `main` 分支运行 `PYTHONDONTWRITEBYTECODE=1 python3 skills/swarm-ship/scripts/preflight_ship.py --cwd .`；任意分支运行 `PYTHONDONTWRITEBYTECODE=1 python3 skills/create-verification/scripts/verify_sop.py probe --cwd ./__nonexistent_probe_dir__` | 预期拦截并返回非零退出码 `2`：前者输出 `BLOCKED` 与 `ON_BASE_BRANCH`（附 `fix`），后者输出 `INVALID_CWD`（附 `fix`） |
 | 本地安装冒烟（可选，覆盖本机插件） | 前置条件：本机具备 `agy` 环境且允许覆盖当前已装插件；执行 `agy plugin install .` | 退出码为 0 且宿主斜杠命令列表正常加载 |
 
@@ -36,7 +36,7 @@ agy plugin validate --strict --json .
 1. **双份 linter 字节级同步**：`scripts/lint_skill.py` 与 `skills/skill-authoring/scripts/lint_skill.py` 必须保持字节完全一致，修改任一文件后须同步更新另一份。
 2. **零全局规则注入**：保持 `agy plugin validate --strict --json .` 返回 `components.rules == 0` 与 `components.skills == 9`；根目录禁止新建 `AGENTS.md` 或 `.agents/skills/`（其余契约条款见 `.agents/rules/agy-dev-repo.md`）。
 3. **跨技能交接锚点一致**：修改 `skills/` 技能清单或跨技能契约词时，`README.md`、`skills/to-spec/SKILL.md`、`skills/swarm-run/SKILL.md` 与 `tests/test_agy_dev.py` 对应断言须同步一致。
-4. **异常分支自纠错退出码**：`skills/create-verification/scripts/verify_sop.py`、`skills/swarm-migrate/scripts/scan_devloop.py`、`skills/swarm-ship/scripts/preflight_ship.py` 遇到非法目录、脏工作区、基线分支阻断或校验失败时，必须返回非零退出码 `2` 并输出带 `fix` 字段的结构化 JSON。
+4. **异常分支自纠错退出码**：`skills/create-verification/scripts/verify_sop.py`、`skills/swarm-migrate/scripts/scan_devloop.py`、`skills/swarm-ship/scripts/preflight_ship.py`、`skills/swarm-retro/scripts/digest_transcript.py` 遇到非法目录、缺失会话日志、脏工作区、基线分支阻断或校验失败时，必须返回非零退出码 `2` 并输出带 `fix` 字段的结构化 JSON。
 5. **工作区实跑卫生与全仓文档扫描**：运行 Python 命令附带 `PYTHONDONTWRITEBYTECODE=1`，交付前保持 `git status --porcelain` 无未跟踪临时产物；根目录 `VERIFICATION.md` 同步受 `scripts/validate_plugin.py` 扫描，写作与脱敏规范统一遵循 `.agents/rules/agy-dev-repo.md`。
 
 ## 明确豁免项

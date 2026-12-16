@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-EXTRACT_SCRIPT = REPO_ROOT / "skills" / "swarm-retro" / "scripts" / "extract_friction.py"
+DIGEST_SCRIPT = REPO_ROOT / "skills" / "swarm-retro" / "scripts" / "digest_transcript.py"
 SCAN_SCRIPT = REPO_ROOT / "skills" / "swarm-migrate" / "scripts" / "scan_devloop.py"
 PREFLIGHT_SHIP_SCRIPT = REPO_ROOT / "skills" / "swarm-ship" / "scripts" / "preflight_ship.py"
 VERIFY_SOP_SCRIPT = REPO_ROOT / "skills" / "create-verification" / "scripts" / "verify_sop.py"
@@ -37,106 +37,200 @@ def _write_transcript(brain_root: Path, conv_id: str, entries: list[dict]) -> No
     (log_dir / "transcript.jsonl").write_text(body, encoding="utf-8")
 
 
-class ExtractFrictionTests(unittest.TestCase):
-    def test_discovers_swarm_and_subagent_children_without_self_duplication(self) -> None:
+class DigestTranscriptTests(unittest.TestCase):
+    def test_structured_child_discovery_and_foreign_uuid_isolation(self) -> None:
         main_id = "11111111-1111-4111-8111-111111111111"
-        swarm_child = "22222222-2222-4222-8222-222222222222"
-        subagent_child = "33333333-3333-4333-8333-333333333333"
-        noise_uuid = "44444444-4444-4444-8444-444444444444"
+        swarm_single = "22222222-2222-4222-8222-222222222222"
+        swarm_shard = "33333333-3333-4333-8333-333333333333"
+        subagent_child = "44444444-4444-4444-8444-444444444444"
+        sender_child = "55555555-5555-4555-8555-555555555555"
+        recip_child = "66666666-6666-4666-8666-666666666666"
+        extra_child = "77777777-7777-4777-8777-777777777777"
+        missing_child = "88888888-8888-4888-8888-888888888888"
+        foreign_issue = "99999999-9999-4999-8999-999999999901"
+        foreign_read = "99999999-9999-4999-8999-999999999902"
+        foreign_user = "99999999-9999-4999-8999-999999999903"
+        foreign_cmd_json = "99999999-9999-4999-8999-999999999904"
 
         with tempfile.TemporaryDirectory() as td:
-            brain = Path(td)
+            brain = Path(td) / "brain"
+            out_dir = Path(td) / "out"
             _write_transcript(brain, main_id, [
-                {"step_index": 1, "type": "GENERIC", "content": f"self ref {main_id} random {noise_uuid}"},
-                {"step_index": 2, "type": "COMMAND", "content": f"worker {swarm_child} Command exited with code 2"},
-                {"step_index": 3, "type": "GENERIC", "content": f"subagent {subagent_child}"},
-                {"step_index": 4, "type": "GENERIC", "content": "python extract_friction.py P1 noise"},
-                {"step_index": 5, "type": "GENERIC", "content": '{"child_ids": ["fake"]} FAIL noise'},
-            ])
-            _write_transcript(brain, swarm_child, [
-                {"step_index": 1, "type": "TOOL", "error": "port locked", "content": "bind error"},
-                {"step_index": 2, "type": "COMMAND", "exit_code": 1, "content": "pytest failed"},
-            ])
-            _write_transcript(brain, subagent_child, [
-                {"step_index": 1, "type": "PLANNER_RESPONSE", "content": "打回 P1-1: missing validation"},
-            ])
-
-            proc = _run_py(EXTRACT_SCRIPT, "--conversation-id", main_id, "--brain-root", str(brain))
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            data = json.loads(proc.stdout)
-            self.assertEqual(data["child_ids"], sorted([swarm_child, subagent_child]))
-            self.assertEqual(data["event_count"], 4)
-            kinds = {(ev["conv_id"], ev["kind"]) for ev in data["events"]}
-            self.assertEqual(kinds, {
-                (main_id, "nonzero_exit"),
-                (swarm_child, "tool_error"),
-                (swarm_child, "nonzero_exit"),
-                (subagent_child, "review_or_rework_signal"),
-            })
-
-    def test_filters_read_file_and_negated_noise_while_catching_batch_failures(self) -> None:
-        main_id = "55555555-5555-4555-8555-555555555555"
-        with tempfile.TemporaryDirectory() as td:
-            brain = Path(td)
-            _write_transcript(brain, main_id, [
-                {
-                    "step_index": 1,
-                    "type": "GENERIC",
-                    "content": "Created At: 2026-12-15\nCompleted At: 2026-12-15\nShowing lines 1-40 of 40\n1: 阻断 FAIL P1 BLOCKED",
-                },
+                {"step_index": 1, "type": "USER_INPUT", "content": f"Check issue referencing {foreign_user} and self {main_id}"},
                 {
                     "step_index": 2,
                     "type": "GENERIC",
-                    "content": "Created At: 2026-12-15\nPartial read (lines 1-20 of 50)\nCommand exited with code 2",
+                    "exit_code": 0,
+                    "content": (
+                        "Created At: 2026-12-16T01:00:00Z\nCompleted At: 2026-12-16T01:00:01Z\n"
+                        f'Command exited with code 0.\n\nCommand output:\nIssue #5 quotes {foreign_issue}\n'
+                        f'{{"status":"added","conversation_id":"{foreign_cmd_json}"}}\n'
+                    ),
                 },
                 {
                     "step_index": 3,
-                    "type": "PLANNER_RESPONSE",
-                    "content": "独立盲审通过，零阻断问题，预检无阻断项，blockers 为空。",
+                    "type": "GENERIC",
+                    "content": (
+                        "Created At: 2026-12-16T01:00:02Z\nShowing lines 1-5 of 5\n"
+                        f'1: {{"status":"added","conversation_id":"{foreign_read}"}}\n'
+                    ),
                 },
                 {
                     "step_index": 4,
                     "type": "GENERIC",
-                    "content": "Created At: 2026-12-15\nChecks: 9/10 passed, 1 failed (wall: 500ms)",
+                    "content": (
+                        "Created At: 2026-12-16T01:00:03Z\nCompleted At: 2026-12-16T01:00:04Z\n"
+                        + json.dumps({"status": "added", "name": "worker-a", "conversation_id": swarm_single})
+                    ),
                 },
                 {
                     "step_index": 5,
                     "type": "GENERIC",
-                    "content": "Checks: 1/2 passed, 1 failed\n## [FAIL (exit 2)] smoke_scan_devloop",
+                    "content": json.dumps({
+                        "status": "added",
+                        "workers": [
+                            {"name": "reader-1", "conversation_id": swarm_shard},
+                            {"name": "reader-2", "conversation_id": missing_child},
+                        ],
+                    }),
                 },
                 {
                     "step_index": 6,
                     "type": "GENERIC",
-                    "content": "Created At: 2026-12-15\n## Query 1 [glob] skills/*/SKILL.md\n1: 熔断 FAIL BLOCKED",
+                    "content": (
+                        "Created At: 2026-12-16T01:00:05Z\nCreated the following subagent:\n"
+                        + json.dumps({"conversationId": subagent_child, "role": "Reviewer"})
+                    ),
                 },
                 {
                     "step_index": 7,
-                    "type": "GENERIC",
-                    "content": "Created At: 2026-12-15\nChecks: 11/11 passed (wall: 900ms)\n## [PASS] test_blocked_case\nBLOCKED",
+                    "type": "SYSTEM_MESSAGE",
+                    "content": f"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-16Z sender={sender_child} content=Round 1 REJECT\n</SYSTEM_MESSAGE>",
                 },
                 {
                     "step_index": 8,
                     "type": "PLANNER_RESPONSE",
-                    "content": "设计原则：三次失败熔断与分流门槛；审查结论 **阻断项（P1）**：无，PASS（无阻断项）。",
-                },
-                {
-                    "step_index": 9,
-                    "type": "PLANNER_RESPONSE",
-                    "content": "连续两轮同错，已熔断交人工裁决。",
+                    "content": "Sending follow-up",
+                    "tool_calls": [{
+                        "name": "send_message",
+                        "args": {"Recipient": f'"{recip_child}"', "Message": '"Please re-check."'},
+                    }],
                 },
             ])
-            proc = _run_py(EXTRACT_SCRIPT, "--conversation-id", main_id, "--brain-root", str(brain))
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            data = json.loads(proc.stdout)
-            self.assertEqual(data["event_count"], 3, data)
-            by_step = {ev["step"]: (ev["kind"], ev["exit_code"]) for ev in data["events"]}
-            self.assertEqual(by_step, {
-                4: ("batch_check_failed", None),
-                5: ("nonzero_exit", 2),
-                9: ("review_or_rework_signal", None),
-            })
+            for cid in (
+                swarm_single,
+                swarm_shard,
+                subagent_child,
+                sender_child,
+                recip_child,
+                extra_child,
+                foreign_issue,
+                foreign_read,
+                foreign_user,
+                foreign_cmd_json,
+            ):
+                _write_transcript(brain, cid, [{"step_index": 1, "type": "PLANNER_RESPONSE", "content": f"session {cid[:8]}"}])
 
-    def test_discovers_multi_profile_brain_root_automatically(self) -> None:
+            proc = _run_py(
+                DIGEST_SCRIPT,
+                "--conversation-id",
+                main_id,
+                "--brain-root",
+                str(brain),
+                "--extra-ids",
+                f"{extra_child},{missing_child}",
+                "--output-dir",
+                str(out_dir),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            expected_children = sorted([
+                swarm_single,
+                swarm_shard,
+                subagent_child,
+                sender_child,
+                recip_child,
+                extra_child,
+            ])
+            self.assertEqual(data["child_ids"], expected_children)
+            for foreign in (foreign_issue, foreign_read, foreign_user, foreign_cmd_json, missing_child, main_id):
+                self.assertNotIn(foreign, data["child_ids"])
+            self.assertEqual(len(data["files"]), 1 + len(expected_children))
+            for item in data["files"]:
+                p = Path(item["path"])
+                self.assertTrue(p.is_file())
+                self.assertEqual(p.parent, out_dir.resolve())
+
+    def test_structural_dehydration_bounds_errors_and_collapses_bulky_reads(self) -> None:
+        main_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        reviewer_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        huge_read = "Showing lines 1-400 of 400\n" + ("1: benign code line\n" * 400)
+        huge_error = "VERIFY FAIL: unit test failed\n" + ("Traceback line detail\n" * 600) + "TAIL_ASSERTION_MARKER"
+        secret_thinking = "INTERNAL_THINKING_SHOULD_BE_DROPPED" * 20
+
+        with tempfile.TemporaryDirectory() as td:
+            brain = Path(td)
+            _write_transcript(brain, main_id, [
+                {"step_index": 1, "type": "USER_INPUT", "content": "No, do not use regexes; try structural digest."},
+                {
+                    "step_index": 2,
+                    "type": "PLANNER_RESPONSE",
+                    "thinking": secret_thinking,
+                    "content": "Checking files and running tests.",
+                    "tool_calls": [
+                        {"name": "read_file", "args": {"Path": '"/repo/a.py"', "Content": '"BULKY_ARG_DROP"'}},
+                        {"name": "run_command", "args": {"CommandLine": '"python3 -m unittest"'}},
+                        {"name": "send_message", "args": {"Recipient": f'"{reviewer_id}"', "Message": '"Please review fixes."'}},
+                    ],
+                },
+                {"step_index": 3, "type": "GENERIC", "content": "Created At: 2026-12-16\n" + huge_read},
+                {"step_index": 4, "type": "GENERIC", "status": "FAILED", "error": "tool crashed", "exit_code": 2, "content": huge_error},
+                {
+                    "step_index": 5,
+                    "type": "SYSTEM_MESSAGE",
+                    "content": (
+                        "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n"
+                        f"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-16Z sender={reviewer_id} content=Round 1 REJECT: P1-1 missing check\n</SYSTEM_MESSAGE>"
+                    ),
+                },
+                {
+                    "step_index": 6,
+                    "type": "GENERIC",
+                    "content": "Checks: 1/2 passed, 1 failed\n## [FAIL (exit 2)] test_gate",
+                },
+            ])
+            _write_transcript(brain, reviewer_id, [
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "content": "Reviewer finished with PASS."},
+            ])
+
+            proc = _run_py(DIGEST_SCRIPT, "--conversation-id", main_id, "--brain-root", str(brain))
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+
+            expected_default_dir = brain / main_id / "scratch" / "retro-digest"
+            self.assertEqual(Path(data["output_dir"]), expected_default_dir)
+            self.assertEqual(data["child_ids"], [reviewer_id])
+            self.assertEqual(data["total_raw_bytes"], sum(f["raw_bytes"] for f in data["files"]))
+            self.assertEqual(data["total_digest_bytes"], sum(f["digest_bytes"] for f in data["files"]))
+            self.assertLess(data["total_digest_bytes"], data["total_raw_bytes"])
+
+            main_meta = next(f for f in data["files"] if f["role"] == "main")
+            main_md = Path(main_meta["path"]).read_text(encoding="utf-8")
+            self.assertEqual(main_meta["digest_bytes"], len(main_md.encode("utf-8")))
+            self.assertIn("No, do not use regexes; try structural digest.", main_md)
+            self.assertIn("Checking files and running tests.", main_md)
+            self.assertIn("run_command(python3 -m unittest)", main_md)
+            self.assertIn("Please review fixes.", main_md)
+            self.assertIn("Round 1 REJECT: P1-1 missing check", main_md)
+            self.assertIn("tool crashed", main_md)
+            self.assertIn("TAIL_ASSERTION_MARKER", main_md)
+            self.assertIn("[truncated ", main_md)
+            self.assertIn("[omitted ", main_md)
+            self.assertIn("Checks: 1/2 passed, 1 failed", main_md)
+            self.assertNotIn("INTERNAL_THINKING_SHOULD_BE_DROPPED", main_md)
+            self.assertNotIn("BULKY_ARG_DROP", main_md)
+
+    def test_discovers_multi_profile_and_returns_exit_2_with_fix_on_errors(self) -> None:
         conv_id = "66666666-6666-4666-8666-666666666666"
         with tempfile.TemporaryDirectory() as td:
             fake_home = Path(td)
@@ -146,8 +240,10 @@ class ExtractFrictionTests(unittest.TestCase):
             ])
             env = {**os.environ, "HOME": str(fake_home)}
             env.pop("ANTIGRAVITY_BRAIN_ROOT", None)
+            env.pop("ANTIGRAVITY_CONVERSATION_ID", None)
+
             proc = subprocess.run(
-                [sys.executable, str(EXTRACT_SCRIPT), "--conversation-id", conv_id],
+                [sys.executable, str(DIGEST_SCRIPT), "--conversation-id", conv_id],
                 cwd=str(REPO_ROOT),
                 env=env,
                 capture_output=True,
@@ -158,215 +254,62 @@ class ExtractFrictionTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             data = json.loads(proc.stdout)
             self.assertEqual(Path(data["brain_root"]), prof_brain)
-            self.assertEqual(data["event_count"], 1)
+            self.assertEqual(len(data["files"]), 1)
 
-    def test_filters_benign_edit_diffs_and_background_running_handoff(self) -> None:
-        main_id = "77777777-7777-4777-8777-777777777777"
-        with tempfile.TemporaryDirectory() as td:
-            brain = Path(td)
-            _write_transcript(brain, main_id, [
-                {
-                    "step_index": 1,
-                    "type": "GENERIC",
-                    "content": "Created At: 2026-12-15\nApplied edits to 1 file(s):\n- skills/swarm-run/SKILL.md: updated\n+ 命中阻断 P1 熔断",
-                },
-                {
-                    "step_index": 2,
-                    "type": "GENERIC",
-                    "content": "Made 1 replacement in /repo/test.py starting at line 10 (+2/-0 lines).\nBLOCKED FAIL",
-                },
-                {
-                    "step_index": 3,
-                    "type": "GENERIC",
-                    "status": "RUNNING",
-                    "content": "Created At: 2026-12-15\nTool is running as a background task with task id: abc/task-1\nTask Description: git push && gh pr create",
-                },
-                {
-                    "step_index": 4,
-                    "type": "GENERIC",
-                    "content": "Created At: 2026-12-15\nApplied edits to 1 file(s):\nVerify failed (exit 2)\nCommand exited with code 2",
-                },
-                {
-                    "step_index": 5,
-                    "type": "GENERIC",
-                    "status": "FAILED",
-                    "content": "Tool execution failed unexpectedly",
-                },
-            ])
-            proc = _run_py(EXTRACT_SCRIPT, "--conversation-id", main_id, "--brain-root", str(brain))
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            data = json.loads(proc.stdout)
-            by_step = {ev["step"]: (ev["kind"], ev["exit_code"]) for ev in data["events"]}
-            self.assertEqual(by_step, {
-                4: ("nonzero_exit", 2),
-                5: ("status_failed", None),
-            })
-
-    def test_excludes_benign_running_and_preserves_main_hard_errors_under_child_overflow(self) -> None:
-        main_id = "88888888-8888-4888-8888-888888888888"
-        children = [f"99999999-9999-4999-8999-99999999990{i}" for i in range(1, 7)]
-        with tempfile.TemporaryDirectory() as td:
-            brain = Path(td)
-            _write_transcript(brain, main_id, [
-                {"step_index": 1, "type": "GENERIC", "content": "workers: " + " ".join(children)},
-                {"step_index": 2, "type": "COMMAND", "exit_code": 124, "content": "command timed out"},
-                {"step_index": 3, "type": "TOOL", "error": "EADDRINUSE port collision", "content": "bind failed"},
-                {"step_index": 4, "type": "COMMAND", "exit_code": 128, "content": "git worktree checkout failed"},
-                {"step_index": 5, "type": "GENERIC", "content": "Checks: 1/2 passed, 1 failed\n## [FAIL (exit 1)] pnpm check"},
-                {"step_index": 6, "type": "GENERIC", "status": "RUNNING", "content": "async build still running"},
-            ])
-            for idx, cid in enumerate(children, 1):
-                rows = [
-                    {"step_index": 1, "type": "GENERIC", "status": "RUNNING", "content": f"worker {idx} running"},
-                    {"step_index": 2, "type": "GENERIC", "status": "RUNNING", "content": f"worker {idx} polling"},
-                ]
-                if idx == 1:
-                    rows.append({"step_index": 3, "type": "COMMAND", "exit_code": 1, "content": "worker 1 test failed"})
-                for step in range(4, 14):
-                    rows.append({
-                        "step_index": step,
-                        "type": "PLANNER_RESPONSE",
-                        "content": f"worker {idx} step {step}: discussing FAIL retry strategy",
-                    })
-                _write_transcript(brain, cid, rows)
-
-            proc = _run_py(EXTRACT_SCRIPT, "--conversation-id", main_id, "--brain-root", str(brain), "--limit", "20")
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            data = json.loads(proc.stdout)
-            events = data["events"]
-            self.assertEqual(len(events), 20, data)
-            self.assertFalse(any(ev["kind"] == "status_running" for ev in events), events)
-            main_steps = {ev["step"] for ev in events if ev["conv_id"] == main_id}
-            self.assertEqual(main_steps, {2, 3, 4, 5}, events)
-            self.assertTrue(
-                any(ev["conv_id"] == children[0] and ev["kind"] == "nonzero_exit" for ev in events),
-                events,
+            missing_arg = subprocess.run(
+                [sys.executable, str(DIGEST_SCRIPT)],
+                cwd=str(REPO_ROOT),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
             )
-            soft_by_child = {
-                cid: sum(1 for ev in events if ev["conv_id"] == cid and ev["kind"] == "review_or_rework_signal")
-                for cid in children
-            }
-            self.assertTrue(all(count >= 2 for count in soft_by_child.values()), soft_by_child)
+            self.assertEqual(missing_arg.returncode, 2)
+            missing_data = json.loads(missing_arg.stdout)
+            self.assertTrue(missing_data.get("error"))
+            self.assertTrue(missing_data.get("fix"))
 
-    def test_prioritizes_hard_errors_over_soft_signals_and_fair_quota_when_hard_overflows(self) -> None:
-        single_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
-        with tempfile.TemporaryDirectory() as td:
-            brain = Path(td)
-            rows = [
-                {"step_index": 1, "type": "TOOL", "error": "boom 1", "content": "early tool error"},
-                {"step_index": 2, "type": "COMMAND", "exit_code": 2, "content": "early exit error"},
-            ] + [
-                {"step_index": s, "type": "PLANNER_RESPONSE", "content": f"step {s} REWORK note"}
-                for s in range(3, 25)
-            ]
-            _write_transcript(brain, single_id, rows)
-            proc = _run_py(EXTRACT_SCRIPT, "--conversation-id", single_id, "--brain-root", str(brain), "--limit", "5")
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            steps = [ev["step"] for ev in json.loads(proc.stdout)["events"]]
-            self.assertEqual(steps, [1, 2, 22, 23, 24])
+            not_found = subprocess.run(
+                [sys.executable, str(DIGEST_SCRIPT), "--conversation-id", "00000000-0000-4000-8000-000000000000"],
+                cwd=str(REPO_ROOT),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            self.assertEqual(not_found.returncode, 2)
+            nf_data = json.loads(not_found.stdout)
+            self.assertTrue(nf_data.get("error"))
+            self.assertTrue(nf_data.get("fix"))
 
-        main_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
-        children = [f"cccccccc-cccc-4ccc-8ccc-ccccccccccc{i}" for i in range(1, 5)]
-        with tempfile.TemporaryDirectory() as td:
-            brain = Path(td)
-            main_rows = [{"step_index": 1, "type": "GENERIC", "content": " ".join(children)}] + [
-                {"step_index": s, "type": "COMMAND", "exit_code": 1, "content": f"main fail {s}"}
-                for s in range(2, 12)
-            ]
-            _write_transcript(brain, main_id, main_rows)
-            for idx, cid in enumerate(children, 1):
-                _write_transcript(brain, cid, [
-                    {"step_index": s, "type": "COMMAND", "exit_code": 1, "content": f"child {idx} fail {s}"}
-                    for s in range(1, 9)
-                ])
-            proc = _run_py(EXTRACT_SCRIPT, "--conversation-id", main_id, "--brain-root", str(brain), "--limit", "10")
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            events = json.loads(proc.stdout)["events"]
-            self.assertEqual(len(events), 10)
-            main_kept = [ev for ev in events if ev["conv_id"] == main_id]
-            self.assertEqual(len(main_kept), 5)
-            for cid in children:
-                self.assertGreaterEqual(sum(1 for ev in events if ev["conv_id"] == cid), 1)
+    def test_swarm_retro_skill_adr_and_zero_legacy_script_refs(self) -> None:
+        retro_skill = (REPO_ROOT / "skills" / "swarm-retro" / "SKILL.md").read_text(encoding="utf-8")
+        for marker in (
+            "scripts/digest_transcript.py",
+            "Hydrogen Medium",
+            'swarm{action:"models"}',
+            "tasks:[...]",
+            "kill",
+            "显性硬卡点",
+            "隐性软摩擦",
+        ):
+            self.assertIn(marker, retro_skill)
 
-    def test_captures_system_message_and_send_message_rejects_while_ignoring_pass_rechecks(self) -> None:
-        main_id = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
-        reviewer_id = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
-        with tempfile.TemporaryDirectory() as td:
-            brain = Path(td)
-            _write_transcript(brain, main_id, [
-                {
-                    "step_index": 1,
-                    "type": "SYSTEM_MESSAGE",
-                    "content": "System guidance without agent message header: FAIL BLOCKED P1",
-                },
-                {
-                    "step_index": 2,
-                    "type": "SYSTEM_MESSAGE",
-                    "content": (
-                        f"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-16T02:53:37Z sender={reviewer_id} "
-                        "priority=MESSAGE_PRIORITY_HIGH content=### 审查结论\n**REJECT**\n\n### 阻断项（P1）\n"
-                        "1. **P1-1：遗漏已定决策**\n</SYSTEM_MESSAGE>"
-                    ),
-                },
-                {
-                    "step_index": 3,
-                    "type": "PLANNER_RESPONSE",
-                    "content": "",
-                    "tool_calls": [{
-                        "name": "send_message",
-                        "args": {
-                            "Recipient": f'"{reviewer_id}"',
-                            "Message": '"已针对全部 3 项 P1 完成修复，请核验后返回最终 `PASS` 或 `REJECT` 结论。"',
-                        },
-                    }],
-                },
-                {
-                    "step_index": 4,
-                    "type": "SYSTEM_MESSAGE",
-                    "content": (
-                        f"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-16T02:57:00Z sender={reviewer_id} "
-                        "priority=MESSAGE_PRIORITY_HIGH content=### 审查结论\n**PASS**（全部 3 项 P1 均已准确落盘）\n\n"
-                        "### 阻断项（P1）\n无\n- **P1-1 已关闭**\n</SYSTEM_MESSAGE>"
-                    ),
-                },
-            ])
-            _write_transcript(brain, reviewer_id, [
-                {
-                    "step_index": 10,
-                    "type": "PLANNER_RESPONSE",
-                    "content": "",
-                    "tool_calls": [{
-                        "name": "send_message",
-                        "args": {
-                            "Recipient": f'"{main_id}"',
-                            "Message": '"### 审查结论\\n**REJECT**\\n1. **P1-1：缺少约束**"',
-                        },
-                    }],
-                },
-                {
-                    "step_index": 20,
-                    "type": "PLANNER_RESPONSE",
-                    "content": "",
-                    "tool_calls": [{
-                        "name": "send_message",
-                        "args": {
-                            "Recipient": f'"{main_id}"',
-                            "Message": '"### 审查结论\\n**PASS**\\n### 阻断项（P1）\\n无\\n- **P1-1 已关闭**"',
-                        },
-                    }],
-                },
-            ])
-            proc = _run_py(EXTRACT_SCRIPT, "--conversation-id", main_id, "--brain-root", str(brain))
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            data = json.loads(proc.stdout)
-            self.assertEqual(data["child_ids"], [reviewer_id])
-            got = [(ev["conv_id"], ev["step"], ev["kind"]) for ev in data["events"]]
-            self.assertEqual(got, [
-                (main_id, 2, "review_or_rework_signal"),
-                (reviewer_id, 10, "review_or_rework_signal"),
-            ])
-            self.assertTrue(data["events"][0]["snippet"].startswith("### 审查结论 **REJECT**"))
-            self.assertTrue(data["events"][1]["snippet"].startswith("### 审查结论 **REJECT**"))
+        adr_path = REPO_ROOT / "docs" / "adr" / "003-transcript-digest-not-regex-friction.md"
+        self.assertTrue(adr_path.is_file())
+        self.assertLessEqual(len(adr_path.read_text(encoding="utf-8").splitlines()), 15)
+
+        legacy_name = "extract_" + "friction.py"
+        self.assertFalse((REPO_ROOT / "skills" / "swarm-retro" / "scripts" / legacy_name).exists())
+        for path in REPO_ROOT.rglob("*"):
+            rel_parts = path.relative_to(REPO_ROOT).parts
+            if not path.is_file() or ".git" in rel_parts or "__pycache__" in rel_parts:
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            self.assertNotIn(legacy_name, text, f"stale reference in {path}")
+
 
 
 class ScanDevloopTests(unittest.TestCase):
