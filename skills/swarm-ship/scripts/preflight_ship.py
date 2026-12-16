@@ -10,6 +10,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10 fallback
+    tomllib = None  # type: ignore[assignment]
+
 SEMVER_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
 SECRET_PATTERNS = (
     ("token_prefix", re.compile("(" + "ghp" + "_|" + "gho" + "_|" + "github" + "_pat_|" + "sk-[A-Za-z0-9]{16,})")),
@@ -22,6 +27,27 @@ VERSION_CANDIDATES = (
     "pyproject.toml",
     "Cargo.toml",
     "VERSION",
+)
+IGNORED_VERSION_SUBDIRS = frozenset(
+    {
+        "node_modules",
+        "venv",
+        "__pycache__",
+        "dist",
+        "build",
+        "target",
+        "out",
+        "coverage",
+        "vendor",
+        "tests",
+        "test",
+        "__tests__",
+        "fixtures",
+        "docs",
+        "doc",
+        "tmp",
+        "temp",
+    }
 )
 
 
@@ -58,27 +84,139 @@ def _detect_base_branch(repo_root: Path, explicit: str | None) -> str | None:
     return None
 
 
+TOML_SECTION_RE = re.compile(r"^\s*\[(\[)?([^\[\]]+)\](?(1)\])\s*(?:#.*)?$")
+TOML_VERSION_RE = re.compile(r"""^\s*version\s*=\s*["']([^"']+)["']\s*(?:#.*)?$""")
+
+
+def _extract_toml_version_fallback(text: str, section_paths: tuple[tuple[str, ...], ...]) -> str:
+    allowed = {".".join(parts): None for parts in section_paths}
+    found: dict[str, str] = {}
+    current_section = ""
+    for line in text.splitlines():
+        sec = TOML_SECTION_RE.match(line)
+        if sec:
+            if sec.group(1):
+                current_section = ""
+            else:
+                current_section = ".".join(part.strip().strip("\"'") for part in sec.group(2).split("."))
+            continue
+        if current_section not in allowed or current_section in found:
+            continue
+        m = TOML_VERSION_RE.match(line)
+        if m:
+            val = m.group(1).strip()
+            if val:
+                found[current_section] = val
+    for parts in section_paths:
+        key = ".".join(parts)
+        if key in found:
+            return found[key]
+    return ""
+
+
+def _extract_toml_version(filename: str, text: str) -> str:
+    if filename == "pyproject.toml":
+        section_paths: tuple[tuple[str, ...], ...] = (("project",), ("tool", "poetry"))
+    elif filename == "Cargo.toml":
+        section_paths = (("package",), ("workspace", "package"))
+    else:
+        return ""
+
+    if tomllib is not None:
+        try:
+            data = tomllib.loads(text)
+        except ValueError:
+            return _extract_toml_version_fallback(text, section_paths)
+        if isinstance(data, dict):
+            for parts in section_paths:
+                node: object = data
+                for key in parts:
+                    if not isinstance(node, dict) or key not in node:
+                        node = None
+                        break
+                    node = node[key]
+                if isinstance(node, dict):
+                    val = node.get("version")
+                    if isinstance(val, str) and val.strip():
+                        return val.strip()
+        return ""
+
+    return _extract_toml_version_fallback(text, section_paths)
+
+
+def _extract_version(path: Path) -> str:
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if path.name.endswith(".json"):
+        try:
+            data = json.loads(text)
+            if isinstance(data, dict):
+                val = data.get("version")
+                return val.strip() if isinstance(val, str) else ""
+        except json.JSONDecodeError:
+            return ""
+        return ""
+    if path.name.endswith(".toml"):
+        return _extract_toml_version(path.name, text)
+    return text.strip().splitlines()[0].strip() if text.strip() else ""
+
+
 def _detect_version_files(repo_root: Path) -> list[dict[str, str]]:
     found: list[dict[str, str]] = []
     for rel in VERSION_CANDIDATES:
         path = repo_root / rel
         if not path.is_file():
             continue
-        version = ""
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if rel.endswith(".json"):
-            try:
-                data = json.loads(text)
-                version = str(data.get("version") or "")
-            except json.JSONDecodeError:
-                version = ""
-        elif rel.endswith(".toml"):
-            m = re.search(r'^\s*version\s*=\s*"([^"]+)"', text, re.MULTILINE)
-            version = m.group(1) if m else ""
-        else:
-            version = text.strip().splitlines()[0].strip() if text.strip() else ""
-        found.append({"path": rel, "version": version})
+        found.append({"path": rel, "version": _extract_version(path)})
+
+    for child in sorted(repo_root.iterdir(), key=lambda p: p.name):
+        if (
+            not child.is_dir()
+            or child.is_symlink()
+            or child.name.startswith(".")
+            or child.name.lower() in IGNORED_VERSION_SUBDIRS
+        ):
+            continue
+        for name in VERSION_CANDIDATES:
+            path = child / name
+            if not path.is_file() or path.is_symlink():
+                continue
+            version = _extract_version(path)
+            if version:
+                found.append({"path": f"{child.name}/{name}", "version": version})
     return found
+
+
+def _find_base_branch_worktree(repo_root: Path, base_branch: str) -> str:
+    proc = _run_git(repo_root, "worktree", "list", "--porcelain")
+    if proc.returncode != 0:
+        return ""
+    target_ref = f"refs/heads/{base_branch}"
+    resolved_root = repo_root.resolve()
+    current_wt = ""
+    current_branch_ref = ""
+
+    def _match(wt_path: str, branch_ref: str) -> str:
+        if not wt_path or branch_ref != target_ref:
+            return ""
+        resolved_wt = Path(wt_path).resolve()
+        if resolved_wt == resolved_root:
+            return ""
+        return str(resolved_wt)
+
+    for line in proc.stdout.splitlines():
+        if not line.strip():
+            hit = _match(current_wt, current_branch_ref)
+            if hit:
+                return hit
+            current_wt = ""
+            current_branch_ref = ""
+            continue
+        if line.startswith("worktree "):
+            current_wt = line[len("worktree "):]
+        elif line.startswith("branch "):
+            current_branch_ref = line[len("branch "):].strip()
+
+    return _match(current_wt, current_branch_ref)
 
 
 def _scan_added_diff_secrets(repo_root: Path, base_ref: str) -> list[str]:
@@ -161,6 +299,7 @@ def preflight_ship(
         )
 
     base_sha = ""
+    base_branch_worktree = ""
     remote_base_ref = ""
     remote_base_sha = ""
     commits_ahead = 0
@@ -190,6 +329,39 @@ def preflight_ship(
             else:
                 recommended_strategy = "tag-only"
         elif current_branch:
+            base_branch_worktree = _find_base_branch_worktree(repo_root, base_branch)
+            if base_branch_worktree and mode in {"merge", "release"}:
+                wt_path = Path(base_branch_worktree)
+                if not wt_path.is_dir():
+                    blockers.append(
+                        {
+                            "code": "BASE_WORKTREE_MISSING",
+                            "message": f"Base branch '{base_branch}' is registered to missing worktree '{base_branch_worktree}'.",
+                            "fix": "Run 'git worktree prune' and retry preflight.",
+                        }
+                    )
+                else:
+                    wt_status = _run_git(wt_path, "status", "--porcelain")
+                    wt_dirty = [ln for ln in wt_status.stdout.splitlines() if ln.strip()]
+                    if wt_status.returncode != 0 or wt_dirty:
+                        blockers.append(
+                            {
+                                "code": "BASE_WORKTREE_DIRTY",
+                                "message": (
+                                    f"Base branch '{base_branch}' is checked out in worktree '{base_branch_worktree}' "
+                                    f"with {len(wt_dirty)} uncommitted or untracked entry(s)."
+                                    if wt_status.returncode == 0
+                                    else f"Failed to inspect base branch worktree '{base_branch_worktree}'."
+                                ),
+                                "fix": f"Clean, commit, or stash uncommitted changes in '{base_branch_worktree}' before running --mode {mode}.",
+                            }
+                        )
+                    else:
+                        warnings.append(
+                            f"Base branch '{base_branch}' is already checked out in worktree '{base_branch_worktree}'; "
+                            f"run merge/tag commands inside '{base_branch_worktree}' instead of 'git checkout {base_branch}' in the current worktree."
+                        )
+
             counts = _run_git(repo_root, "rev-list", "--left-right", "--count", f"{base_branch}...HEAD")
             if counts.returncode == 0:
                 parts = counts.stdout.strip().split()
@@ -309,6 +481,7 @@ def preflight_ship(
         "repo_root": str(repo_root),
         "current_branch": current_branch,
         "base_branch": base_branch or "",
+        "base_branch_worktree": base_branch_worktree,
         "head_sha": head_sha,
         "base_sha": base_sha,
         "remote_base_ref": remote_base_ref,

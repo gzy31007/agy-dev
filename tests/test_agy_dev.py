@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -578,6 +579,171 @@ class PreflightShipTests(unittest.TestCase):
             div_codes = {b["code"] for b in json.loads(proc_div.stdout)["blockers"]}
             self.assertIn("REMOTE_BASE_DIVERGED", div_codes)
 
+    def test_detects_base_branch_occupied_by_sibling_worktree(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            main_wt = root / "repo-main"
+            feat_wt = root / "repo-feat"
+            main_wt.mkdir()
+            self._init_repo_on_main(main_wt)
+            subprocess.run(
+                ["git", "worktree", "add", "-b", "feat/wt-test", str(feat_wt)],
+                cwd=str(main_wt),
+                check=True,
+                capture_output=True,
+            )
+            (feat_wt / "feature.txt").write_text("hello\n", encoding="utf-8")
+            self._commit_all(feat_wt, "feat: add worktree feature")
+
+            # Clean sibling main worktree: merge/release READY with warning; pr READY without merge/tag warning
+            for mode in ("merge", "release"):
+                extra = ["--tag", "v0.4.0"] if mode == "release" else []
+                proc = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(feat_wt), "--mode", mode, "--base", "main", *extra)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                data = json.loads(proc.stdout)
+                self.assertEqual(data["status"], "READY")
+                self.assertEqual(Path(data["base_branch_worktree"]).resolve(), main_wt.resolve())
+                self.assertTrue(
+                    any(str(main_wt.resolve()) in w and "git checkout main" in w for w in data["warnings"]),
+                    data["warnings"],
+                )
+
+            proc_pr_clean = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(feat_wt), "--mode", "pr", "--base", "main")
+            self.assertEqual(proc_pr_clean.returncode, 0, proc_pr_clean.stdout + proc_pr_clean.stderr)
+            pr_clean_data = json.loads(proc_pr_clean.stdout)
+            self.assertEqual(Path(pr_clean_data["base_branch_worktree"]).resolve(), main_wt.resolve())
+            self.assertFalse(any("git checkout main" in w for w in pr_clean_data["warnings"]), pr_clean_data["warnings"])
+
+            # Dirty sibling main worktree: merge/release BLOCKED with BASE_WORKTREE_DIRTY; pr still READY
+            (main_wt / "uncommitted.txt").write_text("dirty\n", encoding="utf-8")
+            for mode in ("merge", "release"):
+                extra = ["--tag", "v0.4.0"] if mode == "release" else []
+                proc_dirty = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(feat_wt), "--mode", mode, "--base", "main", *extra)
+                self.assertEqual(proc_dirty.returncode, 2, proc_dirty.stdout + proc_dirty.stderr)
+                dirty_data = json.loads(proc_dirty.stdout)
+                self.assertEqual(dirty_data["status"], "BLOCKED")
+                self.assertEqual(Path(dirty_data["base_branch_worktree"]).resolve(), main_wt.resolve())
+                dirty_blockers = [b for b in dirty_data["blockers"] if b["code"] == "BASE_WORKTREE_DIRTY"]
+                self.assertEqual(len(dirty_blockers), 1, dirty_data["blockers"])
+                self.assertTrue(dirty_blockers[0].get("fix"))
+
+            proc_pr_dirty = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(feat_wt), "--mode", "pr", "--base", "main")
+            self.assertEqual(proc_pr_dirty.returncode, 0, proc_pr_dirty.stdout + proc_pr_dirty.stderr)
+            pr_dirty_data = json.loads(proc_pr_dirty.stdout)
+            self.assertEqual(pr_dirty_data["status"], "READY")
+            self.assertEqual(Path(pr_dirty_data["base_branch_worktree"]).resolve(), main_wt.resolve())
+
+            # When already on base branch, base_branch_worktree is empty
+            (main_wt / "uncommitted.txt").unlink()
+            proc_on_base = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(main_wt), "--mode", "release", "--base", "main", "--tag", "v0.4.0")
+            self.assertEqual(proc_on_base.returncode, 0, proc_on_base.stdout + proc_on_base.stderr)
+            self.assertEqual(json.loads(proc_on_base.stdout)["base_branch_worktree"], "")
+
+            # Missing/prunable sibling base worktree: merge/release BLOCKED with BASE_WORKTREE_MISSING; pr still READY
+            main_wt2 = root / "repo-main-2"
+            feat_wt2 = root / "repo-feat-2"
+            main_wt2.mkdir()
+            self._init_repo_on_main(main_wt2)
+            subprocess.run(["git", "checkout", "-b", "feat/missing-wt"], cwd=str(main_wt2), check=True, capture_output=True)
+            (main_wt2 / "x.txt").write_text("x\n", encoding="utf-8")
+            self._commit_all(main_wt2, "feat: add x")
+            subprocess.run(["git", "worktree", "add", str(feat_wt2), "main"], cwd=str(main_wt2), check=True, capture_output=True)
+            shutil.rmtree(feat_wt2)
+            proc_missing = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(main_wt2), "--mode", "merge", "--base", "main")
+            self.assertEqual(proc_missing.returncode, 2, proc_missing.stdout + proc_missing.stderr)
+            missing_data = json.loads(proc_missing.stdout)
+            missing_blockers = [b for b in missing_data["blockers"] if b["code"] == "BASE_WORKTREE_MISSING"]
+            self.assertEqual(len(missing_blockers), 1, missing_data["blockers"])
+            self.assertTrue(missing_blockers[0].get("fix"))
+            proc_missing_pr = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(main_wt2), "--mode", "pr", "--base", "main")
+            self.assertEqual(proc_missing_pr.returncode, 0, proc_missing_pr.stdout + proc_missing_pr.stderr)
+
+    def test_detects_nested_subpackage_version_files_and_skips_ignored_or_versionless(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "repo"
+            outside = root / "outside"
+            repo.mkdir()
+            outside.mkdir()
+            (outside / "package.json").write_text(json.dumps({"version": "8.8.8"}), encoding="utf-8")
+            self._init_repo_on_main(repo)
+            (repo / "pyproject.toml").write_text('[project]\nname = "demo"\nversion = "0.6.0"\n', encoding="utf-8")
+            (repo / "frontend").mkdir()
+            (repo / "frontend" / "package.json").write_text(
+                json.dumps({"name": "demo-web", "version": "0.6.0"}), encoding="utf-8"
+            )
+            (repo / "ui").mkdir()
+            (repo / "ui" / "package.json").write_text(
+                json.dumps({"name": "demo-ui", "version": "0.6.0"}), encoding="utf-8"
+            )
+            (repo / "backend").mkdir()
+            (repo / "backend" / "pyproject.toml").write_text(
+                '[tool.commitizen]\nversion = "9.9.9"\n\n[project]\nname = "demo-api"\nversion = "0.6.0"\n',
+                encoding="utf-8",
+            )
+            (repo / "poetry_app").mkdir()
+            (repo / "poetry_app" / "pyproject.toml").write_text(
+                '[tool.poetry]\nname = "demo-poetry"\nversion = "0.6.0"\n',
+                encoding="utf-8",
+            )
+            (repo / "rust_pkg").mkdir()
+            (repo / "rust_pkg" / "Cargo.toml").write_text(
+                '[dependencies.serde]\nversion = "1.0.200"\n\n[package]\nname = "demo-rs"\nversion = "0.6.0"\n',
+                encoding="utf-8",
+            )
+            (repo / "rust_ws").mkdir()
+            (repo / "rust_ws" / "Cargo.toml").write_text(
+                '[workspace.package]\nversion = "0.6.0"\n\n[[bin]]\nname = "cli"\nversion = "9.9.9"\n',
+                encoding="utf-8",
+            )
+            # Should be skipped: ignored dirs, hidden dirs, nested depth > 1, non-package TOML sections,
+            # non-string JSON version, versionless manifest, symlinked subdirs and symlinked manifests
+            (repo / "node_modules" / "pkg").mkdir(parents=True)
+            (repo / "node_modules" / "package.json").write_text(json.dumps({"version": "9.9.9"}), encoding="utf-8")
+            (repo / "tests").mkdir()
+            (repo / "tests" / "package.json").write_text(json.dumps({"version": "9.9.9"}), encoding="utf-8")
+            (repo / ".hidden").mkdir()
+            (repo / ".hidden" / "package.json").write_text(json.dumps({"version": "9.9.9"}), encoding="utf-8")
+            (repo / "scripts").mkdir()
+            (repo / "scripts" / "package.json").write_text(json.dumps({"private": True}), encoding="utf-8")
+            (repo / "bool_ver").mkdir()
+            (repo / "bool_ver" / "package.json").write_text(json.dumps({"version": True}), encoding="utf-8")
+            (repo / "tool_only").mkdir()
+            (repo / "tool_only" / "pyproject.toml").write_text(
+                '[tool.some_tool]\nversion = "2.0"\n', encoding="utf-8"
+            )
+            (repo / "deps_only").mkdir()
+            (repo / "deps_only" / "Cargo.toml").write_text(
+                '[dependencies.serde]\nversion = "1.0.200"\n', encoding="utf-8"
+            )
+            (repo / "frontend" / "deep").mkdir()
+            (repo / "frontend" / "deep" / "package.json").write_text(json.dumps({"version": "9.9.9"}), encoding="utf-8")
+            (repo / "linked_dir").symlink_to(outside, target_is_directory=True)
+            (repo / "real_dir").mkdir()
+            (repo / "real_dir" / "package.json").symlink_to(outside / "package.json")
+            self._commit_all(repo, "chore: add manifests")
+
+            subprocess.run(["git", "checkout", "-b", "feat/ver"], cwd=str(repo), check=True, capture_output=True)
+            (repo / "change.txt").write_text("ok\n", encoding="utf-8")
+            self._commit_all(repo, "feat: bump test")
+
+            proc = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--mode", "release", "--tag", "v0.7.0")
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            vfiles = json.loads(proc.stdout)["version_files"]
+            self.assertEqual(
+                vfiles,
+                [
+                    {"path": "plugin.json", "version": "0.3.0"},
+                    {"path": "pyproject.toml", "version": "0.6.0"},
+                    {"path": "backend/pyproject.toml", "version": "0.6.0"},
+                    {"path": "frontend/package.json", "version": "0.6.0"},
+                    {"path": "poetry_app/pyproject.toml", "version": "0.6.0"},
+                    {"path": "rust_pkg/Cargo.toml", "version": "0.6.0"},
+                    {"path": "rust_ws/Cargo.toml", "version": "0.6.0"},
+                    {"path": "ui/package.json", "version": "0.6.0"},
+                ],
+            )
+
 
 class VerifySopTests(unittest.TestCase):
     def _init_git(self, repo: Path) -> None:
@@ -1078,6 +1244,23 @@ class ValidatePluginTests(unittest.TestCase):
                 self.assertIn("cjk_paren_before_bold_close", hits[0])
         finally:
             sys.path.pop(0)
+
+    def test_swarm_ship_skill_documents_base_worktree_and_nested_version_files(self) -> None:
+        swarm_ship = (REPO_ROOT / "skills" / "swarm-ship" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("base_branch_worktree", swarm_ship)
+        self.assertIn("一级子目录", swarm_ship)
+
+    def test_swarm_run_reminds_isolated_workers_to_use_absolute_paths(self) -> None:
+        swarm_run = (REPO_ROOT / "skills" / "swarm-run" / "SKILL.md").read_text(encoding="utf-8")
+        route_b = swarm_run.split("### 路线 B", 1)[1].split("### 模型、端口与交付规则", 1)[0]
+
+        self.assertIn('workspace:"branch"', route_b)
+        self.assertIn("pwd", route_b)
+        self.assertIn("read_file", route_b)
+        self.assertIn("edit_file", route_b)
+        self.assertIn("write_file", route_b)
+        self.assertIn("绝对路径", route_b)
+        self.assertIn("Spec: <abs_path>", route_b)
 
 
 if __name__ == "__main__":

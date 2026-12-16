@@ -28,8 +28,8 @@ python <swarm-ship-dir>/scripts/preflight_ship.py --cwd . --mode <merge|release|
 
 | 模式 | 固定执行步骤 | 失败与安全边界 |
 | --- | --- | --- |
-| `merge`（默认） | 切至主干执行 Squash 合并（写 Conventional Commit 标题与三行「选了啥 / 毙了啥 / 为啥」动机；单条提交或用户要求保留粒度时用 `--ff-only`）-> 删除临时特性分支 -> 仅在获授时推送主干 | 主干已领先分叉时立即停手并提示先同步复测；严禁 `--force` 强推或静默覆盖 |
-| `release` | 若在特性分支则先按 `merge` 合入并同步版本号文件（如 `plugin.json`、`package.json`、`pyproject.toml`）-> 确认验证通过后打带注释标签 `vX.Y.Z` -> 按授权推送主干与标签 -> 若本机有 `gh` 且用户同意则运行 `gh release create vX.Y.Z --title "vX.Y.Z" --generate-notes` | 标签重名或版本号漏改时停在打标前；不自动维护 `CHANGELOG.md` |
+| `merge`（默认） | 切至主干执行 Squash 合并（若预检返回非空 `base_branch_worktree`，改在该主干工作树内执行合并，勿在当前工作树切主干；写 Conventional Commit 标题与三行「选了啥 / 毙了啥 / 为啥」动机；单条提交或用户要求保留粒度时用 `--ff-only`）-> 删除临时特性分支 -> 仅在获授时推送主干 | 主干已领先分叉或主干工作树存在未提交改动时立即停手并先同步清理；严禁 `--force` 强推或静默覆盖 |
+| `release` | 若在特性分支则先按 `merge` 合入并同步预检列出的全部版本号文件（含根目录与一级子目录清单）-> 确认验证通过后打带注释标签 `vX.Y.Z`（若 `base_branch_worktree` 非空，在主干工作树内完成合入、改版本与打标）-> 按授权推送主干与标签 -> 若本机有 `gh` 且用户同意则运行 `gh release create vX.Y.Z --title "vX.Y.Z" --generate-notes` | 标签重名或版本号漏改时停在打标前；不自动维护 `CHANGELOG.md` |
 | `pr` | 保持本地主干零修改 -> 按授权推送特性分支 -> 本机有 `gh` 时创建附带改动摘要、三行动机与实跑证据的 PR，否则输出 PR 标题与正文供手动粘贴 | 严禁直接修改受保护主干或推送非当前特性分支 |
 
 4. **终态核验与收尾**：核对 `git status --porcelain` 为空且主干、标签或 PR 指向预期提交，向用户汇报最终 SHA、标签或链接；若本轮研发经历返工或阻塞，提示按需运行 `/agy-dev:swarm-retro`。
