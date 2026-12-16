@@ -13,10 +13,17 @@ SIGNAL_RE = re.compile(
 )
 NEGATED_SIGNAL_RE = re.compile(
     r"(?:零|无|没有|未发现|0\s*条?)\s*(?:阻断(?:项|问题)?|P1(?:\s*阻断(?:项|问题)?)?|打回|返工|熔断)"
-    r"|阻断项(?:\s*[（(]P1[）)])?\*{0,2}\s*[:：\n]\s*无"
+    r"|(?:###\s*)?阻断项(?:\s*[（(]P1[）)])?\*{0,2}\s*[:：\n]\s*无"
+    r"|P1(?:-\d+)?(?:\s*[^\n：:]{0,12})?(?:已关闭|已修复|已解决|已落盘|均已)"
+    r"|(?:针对)?全部\s*\d+\s*项\s*P1[^\n]{0,24}(?:完成修复|已修复|已关闭|已解决|均已准确落盘)"
+    r"|返回最终\s*`?PASS`?\s*或\s*`?REJECT`?"
     r"|\"blockers\"\s*:\s*\[\s*\]",
     re.I,
 )
+AGENT_MESSAGE_RE = re.compile(r"\[Message\][^\n]*?\bcontent=(.*)", re.S)
+REVIEW_PASS_RE = re.compile(r"审查结论\s*\n?\s*\*{0,2}\s*PASS\b", re.I)
+HARD_REJECT_RE = re.compile(r"\bREJECT\b|打回|命中阻断|(?:已|触发|进入|发生)\s*熔断", re.I)
+SEND_MSG_TOOLS = {"send_message", "post_message", "swarm_post"}
 READ_FILE_RE = re.compile(r"(?:^|\n)(?:Showing lines \d+-\d+ of \d+|Partial read \(lines \d+-\d+ of \d+\))")
 BATCH_SEARCH_RE = re.compile(r"(?:^|\n)## Query \d+ \[[^\]]+\]")
 BATCH_PASS_RE = re.compile(r"(?:^|\n)Checks:\s*(\d+)/\1\s+passed\b(?!,\s*[1-9]\d*\s+failed)")
@@ -123,6 +130,50 @@ def find_transcript(conv_id: str, brain_root: Path | None, home: Path | None = N
     return None
 
 
+def _decode_tool_text(val: object) -> str:
+    """Unwrap JSON-encoded string arguments from tool_calls (including truncated ones)."""
+    if not isinstance(val, str):
+        return ""
+    s = val.strip()
+    if s.startswith('"'):
+        if len(s) >= 2 and s.endswith('"'):
+            try:
+                decoded = json.loads(s)
+                if isinstance(decoded, str):
+                    return decoded
+            except json.JSONDecodeError:
+                pass
+        return s[1:].replace("\\n", "\n").replace('\\"', '"')
+    return val
+
+
+def _extract_message_text(obj: dict) -> tuple[str, bool]:
+    """Return (text_to_scan, is_agent_message) covering SYSTEM_MESSAGE and send_message tool_calls."""
+    entry_type = obj.get("type")
+    content = str(obj.get("content") or "")
+    if entry_type == "SYSTEM_MESSAGE":
+        m = AGENT_MESSAGE_RE.search(content)
+        if m:
+            body = m.group(1).replace("</SYSTEM_MESSAGE>", "").strip()
+            return body, True
+        return content, False
+    if entry_type == "PLANNER_RESPONSE" and isinstance(obj.get("tool_calls"), list):
+        parts = [content] if content.strip() else []
+        found_send = False
+        for tc in obj["tool_calls"]:
+            if not isinstance(tc, dict) or tc.get("name") not in SEND_MSG_TOOLS:
+                continue
+            args = tc.get("args")
+            if isinstance(args, dict):
+                msg = _decode_tool_text(args.get("Message") or args.get("message") or "")
+                if msg.strip():
+                    parts.append(msg)
+                    found_send = True
+        if found_send:
+            return "\n".join(parts), True
+    return content, False
+
+
 def scan_transcript(path: Path, conv_id: str, limit: int | None = None) -> tuple[list[dict], set[str]]:
     """Extract error, nonzero-exit, and review-signal entries plus referenced UUIDs."""
     events, refs = [], set()
@@ -135,7 +186,8 @@ def scan_transcript(path: Path, conv_id: str, limit: int | None = None) -> tuple
         except json.JSONDecodeError:
             continue
         content = str(obj.get("content") or "")
-        if "extract_friction.py" in content or '"child_ids":' in content:
+        scan_text, is_agent_msg = _extract_message_text(obj)
+        if "extract_friction.py" in content or '"child_ids":' in content or "extract_friction.py" in scan_text:
             continue
         entry_type = obj.get("type")
         head = content[:240]
@@ -149,17 +201,20 @@ def scan_transcript(path: Path, conv_id: str, limit: int | None = None) -> tuple
         exit_code, error = obj.get("exit_code"), str(obj.get("error") or "").strip()
         if exit_code is None and not is_benign_tool_output and (m := EXIT_RE.search(content)):
             exit_code = int(m.group(1) or m.group(2))
-        cleaned = "" if is_benign_tool_output else NEGATED_SIGNAL_RE.sub("", content)
+        is_review_pass = bool(REVIEW_PASS_RE.search(scan_text)) and not HARD_REJECT_RE.search(scan_text)
+        can_scan_review = (entry_type in ("GENERIC", "PLANNER_RESPONSE") or is_agent_msg) and not is_benign_tool_output and not is_review_pass
+        cleaned = "" if not can_scan_review else NEGATED_SIGNAL_RE.sub("", scan_text)
         kind = (
             "tool_error" if error else
             "nonzero_exit" if isinstance(exit_code, int) and exit_code != 0 else
             "batch_check_failed" if (not is_benign_tool_output and BATCH_FAIL_RE.search(content)) else
             f"status_{status.lower()}" if status and status not in ("DONE", "OK", "RUNNING") else
-            "review_or_rework_signal" if (entry_type in ("GENERIC", "PLANNER_RESPONSE") and not is_benign_tool_output and SIGNAL_RE.search(cleaned)) else
+            "review_or_rework_signal" if (can_scan_review and SIGNAL_RE.search(cleaned)) else
             None
         )
         if kind:
-            events.append({"conv_id": conv_id, "step": obj.get("step_index"), "kind": kind, "exit_code": exit_code, "error": error[:160], "snippet": " ".join(content.split())[:220]})
+            snippet_src = scan_text if (is_agent_msg and scan_text.strip()) else content
+            events.append({"conv_id": conv_id, "step": obj.get("step_index"), "kind": kind, "exit_code": exit_code, "error": error[:160], "snippet": " ".join(snippet_src.split())[:220]})
     return (_select_events([events], limit) if limit and limit > 0 else events), refs
 
 

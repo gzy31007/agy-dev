@@ -16,7 +16,7 @@ disable-model-invocation: true
 python <swarm-migrate-dir>/scripts/scan_devloop.py --cwd .
 ```
 
-2. **输出改动预览表（此步零写盘）**：依据脚本 JSON 输出，逐项列出拟定处置方案。
+2. **输出改动预览表**（此步零写盘）：依据脚本 JSON 输出，逐项列出拟定处置方案。
 
 | 资产 | 默认迁移处置 | 特殊保护规则 |
 | --- | --- | --- |

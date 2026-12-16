@@ -29,4 +29,5 @@ python -m unittest discover -s tests -v
 agy plugin install .
 ```
 
-向远端仓库执行 `git push` 前须先获用户明确确认。
+- 在本仓库完成交付合入（如 `/agy-dev:swarm-ship` 合入主分支）后，默认直接执行 `agy plugin install .` 覆盖重装本机插件，无需逐次询问确认。
+- 向远端仓库执行 `git push` 前须先获用户明确确认。

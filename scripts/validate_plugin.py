@@ -16,6 +16,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 BANNED_PHRASES = ("不是", "不能", "不把", "不等于", "不能看作")
 STYLE_BANNED = ("不再", "原先", "旧版", "已废弃", "实测", "已经", "口径", "红线", "踩坑")
 EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]")
+INLINE_CODE_RE = re.compile(r"`[^`]+`")
 SECRET_PATTERNS = (
     ("token_prefix", re.compile("(" + "ghp" + "_|" + "gho" + "_|" + "github" + "_pat_|" + "sk-[A-Za-z0-9]{16,})")),
     ("windows_user_path", re.compile(r"[A-Za-z]:" + r"\\Users\\", re.IGNORECASE)),
@@ -57,7 +58,10 @@ def _scan_secrets(path: Path, rel: str) -> list[str]:
 def _scan_markdown_rules(path: Path, rel: str, check_style: bool) -> list[str]:
     hits: list[str] = []
     lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    in_code = False
     for lineno, line in enumerate(lines, 1):
+        if line.strip().startswith("```"):
+            in_code = not in_code
         for phrase in BANNED_PHRASES:
             if phrase in line:
                 hits.append(f"{rel}:{lineno}: banned_phrase")
@@ -67,6 +71,8 @@ def _scan_markdown_rules(path: Path, rel: str, check_style: bool) -> list[str]:
                     hits.append(f"{rel}:{lineno}: style_word")
             if EMOJI_RE.search(line):
                 hits.append(f"{rel}:{lineno}: emoji")
+            if not in_code and "）**" in INLINE_CODE_RE.sub("", line):
+                hits.append(f"{rel}:{lineno}: cjk_paren_before_bold_close (move ） outside **)")
     if check_style:
         hits.extend(_check_paragraphs(lines, rel))
     return hits

@@ -287,6 +287,86 @@ class ExtractFrictionTests(unittest.TestCase):
             for cid in children:
                 self.assertGreaterEqual(sum(1 for ev in events if ev["conv_id"] == cid), 1)
 
+    def test_captures_system_message_and_send_message_rejects_while_ignoring_pass_rechecks(self) -> None:
+        main_id = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+        reviewer_id = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+        with tempfile.TemporaryDirectory() as td:
+            brain = Path(td)
+            _write_transcript(brain, main_id, [
+                {
+                    "step_index": 1,
+                    "type": "SYSTEM_MESSAGE",
+                    "content": "System guidance without agent message header: FAIL BLOCKED P1",
+                },
+                {
+                    "step_index": 2,
+                    "type": "SYSTEM_MESSAGE",
+                    "content": (
+                        f"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-16T02:53:37Z sender={reviewer_id} "
+                        "priority=MESSAGE_PRIORITY_HIGH content=### 审查结论\n**REJECT**\n\n### 阻断项（P1）\n"
+                        "1. **P1-1：遗漏已定决策**\n</SYSTEM_MESSAGE>"
+                    ),
+                },
+                {
+                    "step_index": 3,
+                    "type": "PLANNER_RESPONSE",
+                    "content": "",
+                    "tool_calls": [{
+                        "name": "send_message",
+                        "args": {
+                            "Recipient": f'"{reviewer_id}"',
+                            "Message": '"已针对全部 3 项 P1 完成修复，请核验后返回最终 `PASS` 或 `REJECT` 结论。"',
+                        },
+                    }],
+                },
+                {
+                    "step_index": 4,
+                    "type": "SYSTEM_MESSAGE",
+                    "content": (
+                        f"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-16T02:57:00Z sender={reviewer_id} "
+                        "priority=MESSAGE_PRIORITY_HIGH content=### 审查结论\n**PASS**（全部 3 项 P1 均已准确落盘）\n\n"
+                        "### 阻断项（P1）\n无\n- **P1-1 已关闭**\n</SYSTEM_MESSAGE>"
+                    ),
+                },
+            ])
+            _write_transcript(brain, reviewer_id, [
+                {
+                    "step_index": 10,
+                    "type": "PLANNER_RESPONSE",
+                    "content": "",
+                    "tool_calls": [{
+                        "name": "send_message",
+                        "args": {
+                            "Recipient": f'"{main_id}"',
+                            "Message": '"### 审查结论\\n**REJECT**\\n1. **P1-1：缺少约束**"',
+                        },
+                    }],
+                },
+                {
+                    "step_index": 20,
+                    "type": "PLANNER_RESPONSE",
+                    "content": "",
+                    "tool_calls": [{
+                        "name": "send_message",
+                        "args": {
+                            "Recipient": f'"{main_id}"',
+                            "Message": '"### 审查结论\\n**PASS**\\n### 阻断项（P1）\\n无\\n- **P1-1 已关闭**"',
+                        },
+                    }],
+                },
+            ])
+            proc = _run_py(EXTRACT_SCRIPT, "--conversation-id", main_id, "--brain-root", str(brain))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["child_ids"], [reviewer_id])
+            got = [(ev["conv_id"], ev["step"], ev["kind"]) for ev in data["events"]]
+            self.assertEqual(got, [
+                (main_id, 2, "review_or_rework_signal"),
+                (reviewer_id, 10, "review_or_rework_signal"),
+            ])
+            self.assertTrue(data["events"][0]["snippet"].startswith("### 审查结论 **REJECT**"))
+            self.assertTrue(data["events"][1]["snippet"].startswith("### 审查结论 **REJECT**"))
+
 
 class ScanDevloopTests(unittest.TestCase):
     def _init_git(self, repo: Path) -> None:
@@ -985,6 +1065,19 @@ class ValidatePluginTests(unittest.TestCase):
 
         for doc in (grilling_skill, eng_lenses, grill_modes):
             self.assertNotIn("）**", doc)
+
+    def test_validate_plugin_rejects_cjk_paren_before_bold_close(self) -> None:
+        sys.path.insert(0, str(REPO_ROOT / "scripts"))
+        try:
+            import validate_plugin
+            with tempfile.TemporaryDirectory() as td:
+                bad = Path(td) / "bad.md"
+                bad.write_text("普通正文 **方案（说明）**：会出错\n行内代码 `**示例（说明）**` 放行\n```md\n**代码块（说明）**\n```\n", encoding="utf-8")
+                hits = validate_plugin._scan_markdown_rules(bad, "skills/demo/SKILL.md", check_style=True)
+                self.assertEqual(len(hits), 1, hits)
+                self.assertIn("cjk_paren_before_bold_close", hits[0])
+        finally:
+            sys.path.pop(0)
 
 
 if __name__ == "__main__":

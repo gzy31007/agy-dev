@@ -34,7 +34,7 @@ description: "Synthesizes settled session plans (/agy-dev:grilling, /plan, ui-au
 ```
 
 5. **输出交接路径**：写入后在回复末尾单行打印 `Spec: <absolute-path>`，提示用户若随后执行 `/compact`，请在摘要中保留该绝对路径供 `/agy-dev:swarm-run` 直接读取。
-6. **可选 GitHub Issue 留档（默认跳过）**：仅当用户明确要求跨设备或多天追踪时，依次核验 `gh auth status`、`git remote get-url origin` 与 `gh repo view --json nameWithOwner,visibility`；面对公开仓库先展示剔除本机路径、内部地址与密钥的预览并获用户明确确认后再建 Issue。
+6. **可选 GitHub Issue 留档**（默认跳过）：仅当用户明确要求跨设备或多天追踪时，依次核验 `gh auth status`、`git remote get-url origin` 与 `gh repo view --json nameWithOwner,visibility`；面对公开仓库先展示剔除本机路径、内部地址与密钥的预览并获用户明确确认后再建 Issue。
 
 ## Gotchas
 
