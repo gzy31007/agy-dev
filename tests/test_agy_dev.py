@@ -957,6 +957,35 @@ class ValidatePluginTests(unittest.TestCase):
         self.assertNotIn("/compact", debug_playbook)
         self.assertEqual(debug_skill.count("/compact"), 1)
 
+    def test_grilling_terminal_readability_format_across_docs(self) -> None:
+        grilling_skill = (REPO_ROOT / "skills" / "grilling" / "SKILL.md").read_text(encoding="utf-8")
+        eng_lenses = (REPO_ROOT / "skills" / "grilling" / "references" / "engineering-lenses.md").read_text(encoding="utf-8")
+        grill_modes = (REPO_ROOT / "skills" / "grilling" / "references" / "grill-modes.md").read_text(encoding="utf-8")
+
+        for marker in (
+            "纯清爽文字排版",
+            "点选框",
+            "中文括号",
+            "### Q1 ·",
+            "零标签短自然段",
+            "建议：选 **<唯一推荐答案>** — <一句简短理由>",
+            "多列长文 Markdown 表格",
+            "水平分隔线",
+            "摇摆建议",
+            "分块摘要",
+        ):
+            self.assertIn(marker, grilling_skill)
+
+        for marker in ("逐条分块列表", "多列长文 Markdown 表格", "禁用宽表格"):
+            self.assertIn(marker, eng_lenses)
+
+        self.assertIn("分块列表", grill_modes)
+        self.assertIn("多列长文 Markdown 表格", grill_modes)
+        self.assertNotIn("横向对比表", grill_modes)
+
+        for doc in (grilling_skill, eng_lenses, grill_modes):
+            self.assertNotIn("）**", doc)
+
 
 if __name__ == "__main__":
     unittest.main()
