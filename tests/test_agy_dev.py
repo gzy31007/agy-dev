@@ -288,7 +288,7 @@ class DigestTranscriptTests(unittest.TestCase):
         retro_skill = (REPO_ROOT / "skills" / "swarm-retro" / "SKILL.md").read_text(encoding="utf-8")
         for marker in (
             "scripts/digest_transcript.py",
-            "Hydrogen Medium",
+            "Helium Medium",
             'swarm{action:"models"}',
             "tasks:[...]",
             "kill",
@@ -299,7 +299,11 @@ class DigestTranscriptTests(unittest.TestCase):
 
         adr_path = REPO_ROOT / "docs" / "adr" / "003-transcript-digest-not-regex-friction.md"
         self.assertTrue(adr_path.is_file())
-        self.assertLessEqual(len(adr_path.read_text(encoding="utf-8").splitlines()), 15)
+        adr_text = adr_path.read_text(encoding="utf-8")
+        self.assertLessEqual(len(adr_text.splitlines()), 15)
+        self.assertIn("Helium Medium", adr_text)
+        self.assertNotIn("Hydrogen", retro_skill)
+        self.assertNotIn("Hydrogen", adr_text)
 
         legacy_name = "extract_" + "friction.py"
         self.assertFalse((REPO_ROOT / "skills" / "swarm-retro" / "scripts" / legacy_name).exists())
@@ -1056,7 +1060,7 @@ class ValidatePluginTests(unittest.TestCase):
         route_b = swarm_run.split("### 路线 B", 1)[1].split("### 模型、端口与交付规则", 1)[0]
         self.assertIn("VERIFICATION.md", route_a)
         self.assertIn("VERIFICATION.md", route_b)
-        self.assertIn("Hydrogen High", swarm_run)
+        self.assertIn("Helium High", swarm_run)
         self.assertIn("继承主会话模型", swarm_run)
 
     def test_swarm_run_route_b_delivery_closure_and_authoritative_sha(self) -> None:
@@ -1120,7 +1124,9 @@ class ValidatePluginTests(unittest.TestCase):
         self.assertIn("严禁在合流提交落库前提前 `kill` 开发工位", route_b)
         self.assertIn("单文件、原因明确、几行即可改完且无需翻查大报错日志", route_b)
         self.assertIn("2 个及以上文件", route_b)
-        self.assertIn("普通编码工位默认选用 `Hydrogen High`", model_rules)
+        self.assertIn("默认模型 `Helium High`", route_b)
+        self.assertIn("只读摸底子代理 `research` 默认选用 `Gemini Helium (Medium)`", model_rules)
+        self.assertIn("路线 B 普通编码工位与 P1 返工修复工位默认选用 `Helium High`", model_rules)
         self.assertIn("合流集成工位 `integrator` 默认选用 `Neon High`", model_rules)
 
     def test_grilling_and_debug_fix_tiered_delegation_and_noise_control(self) -> None:
@@ -1222,6 +1228,45 @@ class ValidatePluginTests(unittest.TestCase):
             self.assertIn(marker, step_3)
         self.assertIn("沿用还是放开", eng_lenses)
         self.assertIn("存量限制", eng_lenses)
+
+    def test_subagent_and_swarm_helium_model_matrix_across_skills(self) -> None:
+        grilling_skill = (REPO_ROOT / "skills" / "grilling" / "SKILL.md").read_text(encoding="utf-8")
+        eng_lenses = (REPO_ROOT / "skills" / "grilling" / "references" / "engineering-lenses.md").read_text(encoding="utf-8")
+        grill_modes = (REPO_ROOT / "skills" / "grilling" / "references" / "grill-modes.md").read_text(encoding="utf-8")
+        debug_skill = (REPO_ROOT / "skills" / "debug-fix" / "SKILL.md").read_text(encoding="utf-8")
+        debug_playbook = (REPO_ROOT / "skills" / "debug-fix" / "references" / "debug-playbook.md").read_text(encoding="utf-8")
+        swarm_run = (REPO_ROOT / "skills" / "swarm-run" / "SKILL.md").read_text(encoding="utf-8")
+        swarm_retro = (REPO_ROOT / "skills" / "swarm-retro" / "SKILL.md").read_text(encoding="utf-8")
+        adr_003 = (REPO_ROOT / "docs" / "adr" / "003-transcript-digest-not-regex-friction.md").read_text(encoding="utf-8")
+
+        self.assertIn("Gemini Helium (Medium)", grilling_skill)
+        self.assertIn("Gemini Helium (Medium)", eng_lenses)
+        self.assertIn("默认省略 `Model` 继承主会话模型", grill_modes)
+
+        self.assertIn("`research`，默认模型 `Gemini Helium (Medium)`", debug_skill)
+        self.assertIn("`self`，默认模型 `Gemini Helium (Medium)`", debug_skill)
+        self.assertIn("默认省略 `Model` 继承主会话模型", debug_skill)
+        self.assertIn("`research` 子代理（默认模型 `Gemini Helium (Medium)`）", debug_playbook)
+        self.assertIn("`self` 子代理（默认模型 `Gemini Helium (Medium)`）", debug_playbook)
+        self.assertIn("默认省略 `Model` 继承主会话模型", debug_playbook)
+
+        self.assertIn("`research`，默认模型 `Gemini Helium (Medium)`", swarm_run)
+        self.assertIn("Helium High", swarm_run)
+        self.assertIn("Neon High", swarm_run)
+        self.assertIn("Helium Medium", swarm_retro)
+        self.assertIn("Helium Medium", adr_003)
+
+        for rel, content in (
+            ("skills/grilling/SKILL.md", grilling_skill),
+            ("skills/grilling/references/engineering-lenses.md", eng_lenses),
+            ("skills/grilling/references/grill-modes.md", grill_modes),
+            ("skills/debug-fix/SKILL.md", debug_skill),
+            ("skills/debug-fix/references/debug-playbook.md", debug_playbook),
+            ("skills/swarm-run/SKILL.md", swarm_run),
+            ("skills/swarm-retro/SKILL.md", swarm_retro),
+            ("docs/adr/003-transcript-digest-not-regex-friction.md", adr_003),
+        ):
+            self.assertNotIn("Hydrogen", content, f"unexpected legacy Hydrogen in {rel}")
 
 
 if __name__ == "__main__":

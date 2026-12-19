@@ -1,6 +1,6 @@
 ---
 name: swarm-retro
-description: "Dehydrates local AGY main and child session transcripts into compact per-session digests, delegates semantic friction extraction to read-only Hydrogen Medium /swarm readers, and combines findings with git history to propose durable environment improvements ranked from architecture down to short ADRs. 用于遭遇返工、报错、阻塞或用户反复纠偏后复盘环境摩擦；勿用于顺风零卡点任务、编码实现或初次需求规划。"
+description: "Dehydrates local AGY main and child session transcripts into compact per-session digests, delegates semantic friction extraction to read-only Helium Medium /swarm readers, and combines findings with git history to propose durable environment improvements ranked from architecture down to short ADRs. 用于遭遇返工、报错、阻塞或用户反复纠偏后复盘环境摩擦；勿用于顺风零卡点任务、编码实现或初次需求规划。"
 ---
 
 # swarm-retro · AGY 原生轻量工作环境复盘
@@ -16,9 +16,9 @@ PYTHONDONTWRITEBYTECODE=1 python3 <swarm-retro-dir>/scripts/digest_transcript.py
 git log --oneline -n 15
 ```
 
-2. **按规模拉起 `Hydrogen Medium` 只读阅读工位**：主控严禁直接通读原始 `transcript.jsonl` 或把大段摘要塞满自身上下文。先调用 `swarm{action:"models"}` 核对 `Hydrogen Medium` 精确标识（无精确匹配时停下请用户确认），再按索引中的 `total_digest_bytes` 与文件数量派发只读阅读工位（均使用 `workspace:"inherit"`、严禁改盘）：
-   - **常规规模**（会话较少且 `total_digest_bytes <= 80 KB` 左右）：拉起 1 名 `retro-reader`（`model:"Hydrogen Medium"`），读取索引中的全部摘要文件。
-   - **多工位大场子**（关联会话较多或 `total_digest_bytes > 80 KB` 左右）：按文件体积均衡打包为 2~4 片（小摘要合并进同一片，上限 4 名），通过 `swarm{action:"add", name:"retro-reader", tasks:[...], model:"Hydrogen Medium", workspace:"inherit"}` 并行读取各自负责的摘要文件路径。
+2. **按规模拉起 `Helium Medium` 只读阅读工位**：主控严禁直接通读原始 `transcript.jsonl` 或把大段摘要塞满自身上下文。先调用 `swarm{action:"models"}` 核对 `Helium Medium` 精确标识（无精确匹配时停下请用户确认），再按索引中的 `total_digest_bytes` 与文件数量派发只读阅读工位（均使用 `workspace:"inherit"`、严禁改盘）：
+   - **常规规模**（会话较少且 `total_digest_bytes <= 80 KB` 左右）：拉起 1 名 `retro-reader`（`model:"Helium Medium"`），读取索引中的全部摘要文件。
+   - **多工位大场子**（关联会话较多或 `total_digest_bytes > 80 KB` 左右）：按文件体积均衡打包为 2~4 片（小摘要合并进同一片，上限 4 名），通过 `swarm{action:"add", name:"retro-reader", tasks:[...], model:"Helium Medium", workspace:"inherit"}` 并行读取各自负责的摘要文件路径。
    - 要求每名阅读工位只回报带会话 ID 与步号的精炼摩擦事实清单，同时覆盖**显性硬卡点**（工具报错、非零退出、校验失败、审查打回）与**隐性软摩擦**（用户反复纠偏、模型绕远路、沟通返工）。
    - 收齐全部阅读工位回报后，立即统一 `kill` 全部 `retro-reader*` 工位释放资源。
 
@@ -43,5 +43,5 @@ git log --oneline -n 15
 
 - 顺风零卡点任务跳过本技能，无需为走流程强行产出提案。
 - 脱水脚本仅从 `/swarm add`、`invoke_subagent`、`SYSTEM_MESSAGE` 与代理发信参数等结构化协作记录关联子会话，屏蔽 Issue 或读文件正文中的外部会话编号。
-- 拉起阅读工位前须用 `swarm{action:"models"}` 核对 `Hydrogen Medium` 精确标识，收齐回报后立即 `kill` 全部 `retro-reader*` 工位。
+- 拉起阅读工位前须用 `swarm{action:"models"}` 核对 `Helium Medium` 精确标识，收齐回报后立即 `kill` 全部 `retro-reader*` 工位。
 - 若本机无法自动解析环境变量，直接传入刚结束主会话 ID 作为 `--conversation-id`。

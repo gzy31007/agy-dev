@@ -11,7 +11,7 @@ description: "Executes pure build+review implementation in Antigravity from a /a
 
 ## Workflow
 
-1. **载入契约与规范锁定**：若上下文提供 `Spec: <path>`，直读其目标、豁免项、锁定规范与验收命令，信任上游契约并仅对既有文件路径与受影响测试做轻量存在性核验，避免重复通读全量业务源码；若直接从当前会话进入且无前置 spec，则现场快扫 `VERIFICATION.md`、`DESIGN.md`、`CODING_STANDARDS.md`、`GLOSSARY.md`、`docs/adr/*.md`、目标目录 `AGENTS.md` 与 `.agents/rules/*.md`（缺省静默跳过），将适用条款与用户豁免项内联写进后续全部 `brief`（锁定条款作阻断项，未锁定主观润色归非阻塞建议）。跨波次切分或无契约直入且需跨越多个文件摸底时，派 1 名只读调研子代理（`research`）扫描并仅返回「文件路径、关键接口/符号与受影响测试」精简清单。若存在 `VERIFICATION.md`，审查时优先按其启动方式、冒烟路径与高风险不变量核验，并与 `references/fault-checklist.md` 互补。若上游 `Spec` 或 `/agy-dev:grilling` 结论包含选定实现路线、拟复用现成方案或已确认 Prototype 路径与保留要素，一并内联进编码与审查 `brief`：编码须按项目工程规范重写而避免直接照搬草稿代码，审查按锁定设计要素核对视觉与交互还原度。
+1. **载入契约与规范锁定**：若上下文提供 `Spec: <path>`，直读其目标、豁免项、锁定规范与验收命令，信任上游契约并仅对既有文件路径与受影响测试做轻量存在性核验，避免重复通读全量业务源码；若直接从当前会话进入且无前置 spec，则现场快扫 `VERIFICATION.md`、`DESIGN.md`、`CODING_STANDARDS.md`、`GLOSSARY.md`、`docs/adr/*.md`、目标目录 `AGENTS.md` 与 `.agents/rules/*.md`（缺省静默跳过），将适用条款与用户豁免项内联写进后续全部 `brief`（锁定条款作阻断项，未锁定主观润色归非阻塞建议）。跨波次切分或无契约直入且需跨越多个文件摸底时，派 1 名只读调研子代理（`research`，默认模型 `Gemini Helium (Medium)`）扫描并仅返回「文件路径、关键接口/符号与受影响测试」精简清单。若存在 `VERIFICATION.md`，审查时优先按其启动方式、冒烟路径与高风险不变量核验，并与 `references/fault-checklist.md` 互补。若上游 `Spec` 或 `/agy-dev:grilling` 结论包含选定实现路线、拟复用现成方案或已确认 Prototype 路径与保留要素，一并内联进编码与审查 `brief`：编码须按项目工程规范重写而避免直接照搬草稿代码，审查按锁定设计要素核对视觉与交互还原度。
 2. **范围分流与分支基线**：存在 Git 仓库时切出独立集成分支 `feat/<主题>` 并记录 `split_base_sha`；无 Git 临时目录原地推进。仅在存量高风险改动边界存疑或指定模型无精确匹配时停下确认，其余默认直跑。
 
 ### 路线 A：单文件或强耦合单模块（直改 + 子代理独立审查）
@@ -26,13 +26,13 @@ description: "Executes pure build+review implementation in Antigravity from a /a
 1. **切片并行**：冻结独占文件切片并拉起 `workspace:"share"` 编码工位前，先对各切片内的既有文件路径做只读存在性核验（防拼写猜测，真正新增文件显式标注 `[新建]`），并围绕变更的符号、接口或行为契约搜索测试与夹具目录，将全部受影响断言文件提前干净划入对应切片。再拆出 2~3 个互斥文件切片派给 `workspace:"share"` 编码工位，在 `brief` 内联契约、锁定规范、验收命令与交付闭环硬约束：主控在 `brief` 中引用外部产物路径（如 `Spec: <abs_path>`）一律传绝对路径，并将工作树路径禁令置顶写在全部 `workspace:"share"` 与 `workspace:"branch"` 工位（含后续 `integrator` 与返工工位）的 `brief` 顶部：明示首轮严禁将文件清单里的相对路径直接传入 `read_file`、`edit_file`、`write_file`，须先经系统上下文 `Active Workspaces` 或 `pwd` 确定自身工作树绝对路径再拼接全路径；`brief` 中的独占文件列表统一采用 `<WORKTREE>/...` 前缀（如 `<WORKTREE>/backend/tool_policy.py`）而非裸相对路径；工位仅改独占文件（严禁修改 `docs/adr/`、`GLOSSARY.md`、`DESIGN.md` 等公共文档）、真跑构建与单测，验证通过后立即完成本地提交、通过 `git rev-parse HEAD` 原样复制完整 40 位 SHA（严禁手抄或截断），并立刻在板面发 `@coordinator [done]` 回传分支、完整 SHA、改动文件、命令与退出码，严禁未提交或未回报就停在 `waiting`。
 2. **核验、独立合流集成与统一销毁**：并发开发切片完成后，主控先逐个核验各开发工位 `git status --porcelain` 为空，一律直接执行 `git -C <worker_worktree> rev-parse HEAD`（或解析工位分支 ref）获取权威 `<worker_sha>`（勿直接信任板面消息正文里抄写的提交号），并确认 `git diff --name-status <split_base_sha>..<worker_sha>` 零越界。核验通过后暂不销毁开发工位，改从当前 `feat/<主题>` 拉起 1 名干净的独立工作区合流集成工位 `integrator`（`workspace:"share"`，默认模型 `Neon High`），传入 `split_base_sha`、全部权威 `<worker_sha>`、锁定规范、验收命令、待落盘的候选公共文档（`docs/adr/NNN-*.md`、`GLOSSARY.md` 等，如有）与跨模块联调或端到端测试任务。`integrator` 在自身共享工作区内依次合入全部开发提交、解决合并冲突、单写者落盘公共文档、补写并实跑跨模块端到端测试与全量验证、修复联调报错，验证全绿后完成本地提交、通过 `git rev-parse HEAD` 原样复制完整 40 位 SHA 并在板面回报 `@coordinator [done]`。主控核验 `integrator` 工作树为空并通过 `git -C <integrator_worktree> rev-parse HEAD`（或解析工位分支 ref）获取权威 `<integrator_sha>`，对 `feat/<主题>` 执行单次零冲突 `git merge --ff-only <integrator_sha>`，用 `git log` 确认提交落库后再统一 `kill` 全部开发工位与 `integrator`（严禁在合流提交落库前提前 `kill` 开发工位）。
 3. **从零独立审查**：记录当前 `HEAD`，从零新建 1 名只读 `reviewer`（`workspace:"inherit"`，严禁 `fork` 主控），在 `brief` 中显式传入目标范围、锁定规范、项目 `VERIFICATION.md`（路径或锁定条款，如有）与用户豁免项；仅认现场实跑、真实 diff 与时间线截图；结束后核验 `git status --porcelain` 为空且 `HEAD` 未变化。
-4. **返工与熔断**：命中阻断 P1 时，主控仅允许就地处理「单文件、原因明确、几行即可改完且无需翻查大报错日志」的极小单点微调并提交复验；凡涉及 2 个及以上文件、需排查报错日志、或涉及逻辑与测试改写的返工，一律从最新 `HEAD` 起 1 名新命名 `workspace:"share"` 修复工位在 swarm 内修完提交（沿用交付闭环与权威 SHA 核验），主控快进合入并销毁后再复验；满 2~3 轮或连续两轮同错即熔断交人工裁决。
+4. **返工与熔断**：命中阻断 P1 时，主控仅允许就地处理「单文件、原因明确、几行即可改完且无需翻查大报错日志」的极小单点微调并提交复验；凡涉及 2 个及以上文件、需排查报错日志、或涉及逻辑与测试改写的返工，一律从最新 `HEAD` 起 1 名新命名 `workspace:"share"` 修复工位（默认模型 `Helium High`）在 swarm 内修完提交（沿用交付闭环与权威 SHA 核验），主控快进合入并销毁后再复验；满 2~3 轮或连续两轮同错即熔断交人工裁决。
 
 ### 模型、端口与交付规则
 
 | 维度 | 约束 |
 | --- | --- |
-| 模型选择 | 普通编码工位默认选用 `Hydrogen High`，合流集成工位 `integrator` 默认选用 `Neon High`（派发前先调 `swarm{action:"models"}` 核对精确标识，无精确匹配时停下确认）；审查员与审查子代理默认省略 `model` 继承主会话模型（用户显式指定特定或视觉模型时再核对切换） |
+| 模型选择 | 只读摸底子代理 `research` 默认选用 `Gemini Helium (Medium)`；路线 B 普通编码工位与 P1 返工修复工位默认选用 `Helium High`，合流集成工位 `integrator` 默认选用 `Neon High`（`/swarm` 派发前先调 `swarm{action:"models"}` 核对精确标识，无精确匹配时停下确认）；审查员与审查子代理默认省略 `model` 继承主会话模型（用户显式指定特定或视觉模型时再核对切换） |
 | 端口与进程 | 并发切片须起服时在 `brief` 分配互不重叠端口与独立浏览器会话名，同命令退出前清理子进程，禁用裸后台 `&`；审查阶段单线程运行 |
 | 工作树卫生 | 运行 Python 测试附带 `PYTHONDONTWRITEBYTECODE=1`，交付前清理 `__pycache__` 等未跟踪临时产物，确保 `git status --porcelain` 为空 |
 | 分支与交接 | 有 Git 仓库默认停在 `feat/<主题>` 待抽检，验收通过后交由 `/agy-dev:swarm-ship` 完成合主干、PR 交接或发版；无 Git 原型在交付摘要末尾附三行「选了啥 / 毙了啥 / 为啥」 |
