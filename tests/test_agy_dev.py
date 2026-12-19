@@ -1196,14 +1196,32 @@ class ValidatePluginTests(unittest.TestCase):
     def test_swarm_run_reminds_isolated_workers_to_use_absolute_paths(self) -> None:
         swarm_run = (REPO_ROOT / "skills" / "swarm-run" / "SKILL.md").read_text(encoding="utf-8")
         route_b = swarm_run.split("### 路线 B", 1)[1].split("### 模型、端口与交付规则", 1)[0]
+        gotchas = swarm_run.split("## Gotchas", 1)[1]
 
         self.assertIn('workspace:"branch"', route_b)
+        self.assertIn("Active Workspaces", route_b)
         self.assertIn("pwd", route_b)
         self.assertIn("read_file", route_b)
         self.assertIn("edit_file", route_b)
         self.assertIn("write_file", route_b)
         self.assertIn("绝对路径", route_b)
         self.assertIn("Spec: <abs_path>", route_b)
+        self.assertIn("置顶", route_b)
+        self.assertIn("顶部", route_b)
+        self.assertIn("<WORKTREE>/", route_b)
+        self.assertIn("裸相对路径", route_b)
+        self.assertIn("置顶", gotchas)
+        self.assertIn("<WORKTREE>/", gotchas)
+
+    def test_grilling_confirms_legacy_adr_constraints_before_sub_decisions(self) -> None:
+        grilling_skill = (REPO_ROOT / "skills" / "grilling" / "SKILL.md").read_text(encoding="utf-8")
+        eng_lenses = (REPO_ROOT / "skills" / "grilling" / "references" / "engineering-lenses.md").read_text(encoding="utf-8")
+        step_3 = grilling_skill.split("3. **沿设计树前沿分轮深挖与通用可行性判级**", 1)[1].split("4. **实现路径探索与破局", 1)[0]
+
+        for marker in ("既有 ADR", "权限边界", "存量架构限制", "沿用还是放开", "Q1", "下游细化题"):
+            self.assertIn(marker, step_3)
+        self.assertIn("沿用还是放开", eng_lenses)
+        self.assertIn("存量限制", eng_lenses)
 
 
 if __name__ == "__main__":
