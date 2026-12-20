@@ -20,6 +20,7 @@
 2. 正文控制在 60~200 行（硬上限 500，超过 250 触发告警）；伴随资源限用单层深的 `references/`、`scripts/`、`assets/`，以正斜杠相对路径加显式触发条件引用，零硬编码本机路径。
 3. 易错解析与校验下沉至零依赖标准库脚本并输出自纠错提示；高风险写删技能设置 `disable-model-invocation: true`。
 4. 文档写作遵循简洁表格式与现在时态，段落限 4 行内，零 emoji；禁用词、风格词与脱敏检查由 `scripts/validate_plugin.py` 统一校验。
+5. 涉及 AGY 宿主工具、动态挂载机制（如 `post_message`、`read_board`、`swarm_wait` 仅在首次 `swarm add` 后挂载）或原生状态语义时，须先核查本机 `<appDataDir>/builtin/` 下的内置技能与文档，禁止仅凭当前会话工具栏或仓库内检索断言宿主能力缺失。
 
 ## 本地验证与安装
 
