@@ -304,6 +304,7 @@ def preflight_ship(
     remote_base_sha = ""
     commits_ahead = 0
     commits_behind = 0
+    local_base_ahead = 0
     remote_commits_ahead = 0
     changed_files: list[str] = []
     remote_changed_files: list[str] = []
@@ -317,6 +318,11 @@ def preflight_ship(
         if remote_check.returncode == 0:
             remote_base_ref = remote_candidate
             remote_base_sha = remote_check.stdout.strip()
+            base_sync = _run_git(repo_root, "rev-list", "--left-right", "--count", f"{remote_base_ref}...{base_branch}")
+            if base_sync.returncode == 0:
+                b_parts = base_sync.stdout.strip().split()
+                if len(b_parts) == 2:
+                    local_base_ahead = int(b_parts[1])
         if current_branch == base_branch:
             if mode in {"merge", "pr"}:
                 blockers.append(
@@ -328,6 +334,19 @@ def preflight_ship(
                 )
             else:
                 recommended_strategy = "tag-only"
+            if remote_base_ref:
+                r_counts = _run_git(repo_root, "rev-list", "--left-right", "--count", f"{remote_base_ref}...HEAD")
+                if r_counts.returncode == 0:
+                    r_parts = r_counts.stdout.strip().split()
+                    if len(r_parts) == 2:
+                        remote_commits_ahead = int(r_parts[1])
+                r_diff = _run_git(repo_root, "diff", "--name-status", f"{remote_base_ref}..HEAD")
+                remote_changed_files = [ln for ln in r_diff.stdout.splitlines() if ln.strip()]
+                if local_base_ahead > 0 and mode == "release":
+                    warnings.append(
+                        f"Local base '{base_branch}' is {local_base_ahead} commit(s) ahead of '{remote_base_ref}'; "
+                        f"pushing '{base_branch}' will also publish those {local_base_ahead} unpushed commit(s)."
+                    )
         elif current_branch:
             base_branch_worktree = _find_base_branch_worktree(repo_root, base_branch)
             if base_branch_worktree and mode in {"merge", "release"}:
@@ -399,13 +418,12 @@ def preflight_ship(
                         remote_commits_behind, remote_commits_ahead = int(r_parts[0]), int(r_parts[1])
                 r_diff = _run_git(repo_root, "diff", "--name-status", f"{remote_base_ref}..HEAD")
                 remote_changed_files = [ln for ln in r_diff.stdout.splitlines() if ln.strip()]
+                if mode in {"merge", "release"} and local_base_ahead > 0:
+                    warnings.append(
+                        f"Local base '{base_branch}' is {local_base_ahead} commit(s) ahead of '{remote_base_ref}'; "
+                        f"pushing '{base_branch}' will also publish those {local_base_ahead} unpushed commit(s)."
+                    )
                 if mode == "pr":
-                    base_sync = _run_git(repo_root, "rev-list", "--left-right", "--count", f"{remote_base_ref}...{base_branch}")
-                    local_base_ahead = 0
-                    if base_sync.returncode == 0:
-                        b_parts = base_sync.stdout.strip().split()
-                        if len(b_parts) == 2:
-                            local_base_ahead = int(b_parts[1])
                     if local_base_ahead > 0:
                         blockers.append(
                             {
@@ -488,6 +506,7 @@ def preflight_ship(
         "remote_base_sha": remote_base_sha,
         "commits_ahead": commits_ahead,
         "commits_behind": commits_behind,
+        "local_base_ahead": local_base_ahead,
         "remote_commits_ahead": remote_commits_ahead,
         "recommended_strategy": recommended_strategy,
         "changed_files": changed_files,

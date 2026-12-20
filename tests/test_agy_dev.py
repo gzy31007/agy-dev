@@ -691,6 +691,86 @@ class PreflightShipTests(unittest.TestCase):
                 ],
             )
 
+    def test_reports_local_base_ahead_across_merge_release_and_pr(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            origin = root / "origin.git"
+            repo = root / "repo"
+            repo.mkdir()
+            self._init_repo_on_main(repo)
+
+            # Without any remote, local_base_ahead is 0
+            subprocess.run(["git", "checkout", "-b", "feat/no-remote"], cwd=str(repo), check=True, capture_output=True)
+            (repo / "nr.txt").write_text("nr\n", encoding="utf-8")
+            self._commit_all(repo, "feat: no remote")
+            proc_nr = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--mode", "merge")
+            self.assertEqual(proc_nr.returncode, 0, proc_nr.stdout + proc_nr.stderr)
+            nr_data = json.loads(proc_nr.stdout)
+            self.assertEqual(nr_data["local_base_ahead"], 0)
+            self.assertEqual(nr_data["remote_commits_ahead"], 0)
+
+            # Configure origin and sync main
+            subprocess.run(["git", "checkout", "main"], cwd=str(repo), check=True, capture_output=True)
+            subprocess.run(["git", "init", "--bare", "-b", "main", str(origin)], check=True, capture_output=True)
+            subprocess.run(["git", "remote", "add", "origin", str(origin)], cwd=str(repo), check=True, capture_output=True)
+            subprocess.run(["git", "push", "-u", "origin", "main"], cwd=str(repo), check=True, capture_output=True)
+
+            # Synced main + 2 feature commits: local_base_ahead must stay 0 (no false warning)
+            subprocess.run(["git", "checkout", "-b", "feat/synced-base"], cwd=str(repo), check=True, capture_output=True)
+            (repo / "s1.txt").write_text("1\n", encoding="utf-8")
+            self._commit_all(repo, "feat: s1")
+            (repo / "s2.txt").write_text("2\n", encoding="utf-8")
+            self._commit_all(repo, "feat: s2")
+            proc_synced = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--mode", "merge")
+            self.assertEqual(proc_synced.returncode, 0, proc_synced.stdout + proc_synced.stderr)
+            synced = json.loads(proc_synced.stdout)
+            self.assertEqual(synced["commits_ahead"], 2)
+            self.assertEqual(synced["remote_commits_ahead"], 2)
+            self.assertEqual(synced["local_base_ahead"], 0)
+            self.assertFalse(any("origin/main" in w for w in synced["warnings"]), synced["warnings"])
+
+            # Local main ahead by 3 unpushed commits + 1 feature commit
+            subprocess.run(["git", "checkout", "main"], cwd=str(repo), check=True, capture_output=True)
+            for idx in range(3):
+                (repo / f"m{idx}.txt").write_text(f"{idx}\n", encoding="utf-8")
+                self._commit_all(repo, f"chore: local main {idx}")
+            subprocess.run(["git", "checkout", "-b", "feat/ahead-base"], cwd=str(repo), check=True, capture_output=True)
+            (repo / "f1.txt").write_text("f1\n", encoding="utf-8")
+            self._commit_all(repo, "feat: f1")
+
+            for mode, extra in (("merge", ()), ("release", ("--tag", "v0.4.0"))):
+                proc = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--mode", mode, *extra)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                data = json.loads(proc.stdout)
+                self.assertEqual(data["status"], "READY")
+                self.assertEqual(data["commits_ahead"], 1)
+                self.assertEqual(data["remote_commits_ahead"], 4)
+                self.assertEqual(data["local_base_ahead"], 3)
+                self.assertTrue(
+                    any("origin/main" in w and "3" in w for w in data["warnings"]),
+                    data["warnings"],
+                )
+
+            proc_pr = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--mode", "pr")
+            self.assertEqual(proc_pr.returncode, 2, proc_pr.stdout + proc_pr.stderr)
+            pr_data = json.loads(proc_pr.stdout)
+            self.assertEqual(pr_data["local_base_ahead"], 3)
+            self.assertIn("LOCAL_BASE_AHEAD_OF_REMOTE", {b["code"] for b in pr_data["blockers"]})
+
+            # Directly on main (tag-only release) with 3 unpushed commits
+            subprocess.run(["git", "checkout", "main"], cwd=str(repo), check=True, capture_output=True)
+            proc_tag = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--mode", "release", "--tag", "v0.4.0")
+            self.assertEqual(proc_tag.returncode, 0, proc_tag.stdout + proc_tag.stderr)
+            tag_data = json.loads(proc_tag.stdout)
+            self.assertEqual(tag_data["status"], "READY")
+            self.assertEqual(tag_data["commits_ahead"], 0)
+            self.assertEqual(tag_data["local_base_ahead"], 3)
+            self.assertEqual(tag_data["remote_commits_ahead"], 3)
+            self.assertTrue(
+                any("origin/main" in w and "3" in w for w in tag_data["warnings"]),
+                tag_data["warnings"],
+            )
+
 
 class VerifySopTests(unittest.TestCase):
     def _init_git(self, repo: Path) -> None:
@@ -1267,6 +1347,37 @@ class ValidatePluginTests(unittest.TestCase):
             ("docs/adr/003-transcript-digest-not-regex-friction.md", adr_003),
         ):
             self.assertNotIn("Hydrogen", content, f"unexpected legacy Hydrogen in {rel}")
+
+    def test_swarm_ship_skill_warns_on_local_base_ahead(self) -> None:
+        swarm_ship = (REPO_ROOT / "skills" / "swarm-ship" / "SKILL.md").read_text(encoding="utf-8")
+        overview_line = next(
+            (ln for ln in swarm_ship.splitlines() if "`改动概览`" in ln),
+            "",
+        )
+        self.assertTrue(overview_line, "missing 改动概览 row in swarm-ship SKILL.md")
+        self.assertIn("local_base_ahead", overview_line)
+        self.assertIn("一并推出", overview_line)
+
+    def test_swarm_run_route_b_distinguishes_background_waiting_and_enforces_async_test_discipline(self) -> None:
+        swarm_run = (REPO_ROOT / "skills" / "swarm-run" / "SKILL.md").read_text(encoding="utf-8")
+        route_b = swarm_run.split("### 路线 B", 1)[1].split("### 模型、端口与交付规则", 1)[0]
+        gotchas = swarm_run.split("## Gotchas", 1)[1]
+
+        for marker in (
+            "manage_task",
+            "swarm_wait",
+            "结束回合",
+            "定向",
+            "全量",
+            'swarm{action:"status"}',
+            "后台异步命令",
+        ):
+            self.assertIn(marker, route_b, f"missing {marker!r} in Route B")
+
+        self.assertIn('swarm{action:"status"}', gotchas)
+        self.assertIn("waiting", gotchas)
+        self.assertIn("manage_task", gotchas)
+        self.assertIn("定向", gotchas)
 
 
 if __name__ == "__main__":
