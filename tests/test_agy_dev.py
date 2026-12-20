@@ -1201,11 +1201,12 @@ class ValidatePluginTests(unittest.TestCase):
         self.assertIn("Neon High", route_b)
         self.assertIn("git -C <integrator_worktree> rev-parse HEAD", route_b)
         self.assertIn("git merge --ff-only <integrator_sha>", route_b)
-        self.assertIn("严禁在合流提交落库前提前 `kill` 开发工位", route_b)
+        self.assertIn("终审通过前严禁提前 `kill`", route_b)
         self.assertIn("单文件、原因明确、几行即可改完且无需翻查大报错日志", route_b)
         self.assertIn("2 个及以上文件", route_b)
         self.assertIn("默认模型 `Helium High`", route_b)
         self.assertIn("只读摸底子代理 `research` 默认选用 `Gemini Helium (Medium)`", model_rules)
+        self.assertIn("路线 B 工位自拉只读小助手与原生 `monitor` 默认选用 `Helium Medium`", model_rules)
         self.assertIn("路线 B 普通编码工位与 P1 返工修复工位默认选用 `Helium High`", model_rules)
         self.assertIn("合流集成工位 `integrator` 默认选用 `Neon High`", model_rules)
 
@@ -1316,8 +1317,10 @@ class ValidatePluginTests(unittest.TestCase):
         debug_skill = (REPO_ROOT / "skills" / "debug-fix" / "SKILL.md").read_text(encoding="utf-8")
         debug_playbook = (REPO_ROOT / "skills" / "debug-fix" / "references" / "debug-playbook.md").read_text(encoding="utf-8")
         swarm_run = (REPO_ROOT / "skills" / "swarm-run" / "SKILL.md").read_text(encoding="utf-8")
+        swarm_collab = (REPO_ROOT / "skills" / "swarm-run" / "references" / "swarm-collaboration.md").read_text(encoding="utf-8")
         swarm_retro = (REPO_ROOT / "skills" / "swarm-retro" / "SKILL.md").read_text(encoding="utf-8")
         adr_003 = (REPO_ROOT / "docs" / "adr" / "003-transcript-digest-not-regex-friction.md").read_text(encoding="utf-8")
+        adr_004 = (REPO_ROOT / "docs" / "adr" / "004-p2p-swarm-and-hot-rework.md").read_text(encoding="utf-8")
 
         self.assertIn("Gemini Helium (Medium)", grilling_skill)
         self.assertIn("Gemini Helium (Medium)", eng_lenses)
@@ -1331,8 +1334,11 @@ class ValidatePluginTests(unittest.TestCase):
         self.assertIn("默认省略 `Model` 继承主会话模型", debug_playbook)
 
         self.assertIn("`research`，默认模型 `Gemini Helium (Medium)`", swarm_run)
+        self.assertIn("Helium Medium", swarm_run)
         self.assertIn("Helium High", swarm_run)
         self.assertIn("Neon High", swarm_run)
+        self.assertIn("Helium Medium", swarm_collab)
+        self.assertIn("Helium High", swarm_collab)
         self.assertIn("Helium Medium", swarm_retro)
         self.assertIn("Helium Medium", adr_003)
 
@@ -1343,8 +1349,10 @@ class ValidatePluginTests(unittest.TestCase):
             ("skills/debug-fix/SKILL.md", debug_skill),
             ("skills/debug-fix/references/debug-playbook.md", debug_playbook),
             ("skills/swarm-run/SKILL.md", swarm_run),
+            ("skills/swarm-run/references/swarm-collaboration.md", swarm_collab),
             ("skills/swarm-retro/SKILL.md", swarm_retro),
             ("docs/adr/003-transcript-digest-not-regex-friction.md", adr_003),
+            ("docs/adr/004-p2p-swarm-and-hot-rework.md", adr_004),
         ):
             self.assertNotIn("Hydrogen", content, f"unexpected legacy Hydrogen in {rel}")
 
@@ -1378,6 +1386,90 @@ class ValidatePluginTests(unittest.TestCase):
         self.assertIn("waiting", gotchas)
         self.assertIn("manage_task", gotchas)
         self.assertIn("定向", gotchas)
+
+    def test_swarm_run_p2p_collaboration_hot_rework_thresholds_and_adr_004(self) -> None:
+        swarm_run_path = REPO_ROOT / "skills" / "swarm-run" / "SKILL.md"
+        swarm_collab_path = REPO_ROOT / "skills" / "swarm-run" / "references" / "swarm-collaboration.md"
+        to_spec_path = REPO_ROOT / "skills" / "to-spec" / "SKILL.md"
+        adr_004_path = REPO_ROOT / "docs" / "adr" / "004-p2p-swarm-and-hot-rework.md"
+        readme_path = REPO_ROOT / "README.md"
+
+        self.assertTrue(swarm_collab_path.is_file())
+        self.assertTrue(adr_004_path.is_file())
+
+        swarm_run = swarm_run_path.read_text(encoding="utf-8")
+        swarm_collab = swarm_collab_path.read_text(encoding="utf-8")
+        to_spec = to_spec_path.read_text(encoding="utf-8")
+        adr_004 = adr_004_path.read_text(encoding="utf-8")
+        readme = readme_path.read_text(encoding="utf-8")
+
+        swarm_run_lines = swarm_run.splitlines()
+        self.assertGreaterEqual(len(swarm_run_lines), 80)
+        self.assertLessEqual(len(swarm_run_lines), 140)
+
+        adr_004_lines = adr_004.splitlines()
+        self.assertLessEqual(len(adr_004_lines), 15)
+        for marker in ("- Status:", "- Context:", "- Decision:", "- Consequences:", "git merge", "--ff-only", "swarm-collaboration.md"):
+            self.assertIn(marker, adr_004)
+        self.assertNotIn("swarm-build", adr_004)
+
+        route_b = swarm_run.split("### 路线 B", 1)[1].split("### 模型、端口与交付规则", 1)[0]
+        on_demand = swarm_run.split("## On-Demand References", 1)[1].split("## Gotchas", 1)[0]
+        self.assertIn("references/swarm-collaboration.md", on_demand)
+
+        for marker in (
+            "入库闸",
+            "放行/熔断闸",
+            "@对方",
+            "#seq",
+            "@coordinator",
+            "真实 `git merge`",
+            "终审通过前严禁提前 `kill`",
+            "git merge --ff-only <current_head>",
+            "多视角并行审查",
+            "只读小助手",
+            "swarm_monitor",
+            "状态说明",
+            'swarm{action:"model", name, model}',
+            "stopped",
+            "孤儿小助手",
+            "级联销毁",
+        ):
+            self.assertIn(marker, route_b, f"missing {marker!r} in Route B")
+
+        for marker in (
+            "post_message",
+            "read_board",
+            "swarm_wait",
+            "唤醒门铃",
+            "#seq",
+            "防打架护栏 1",
+            "护栏 2",
+            "去重合并",
+            "真实 `git merge`",
+            "git merge --ff-only <current_head>",
+            "冷启动",
+            "多视角并行审查",
+            "只读小助手",
+            "孤儿小助手",
+            "swarm_monitor",
+            "状态说明",
+            'swarm{action:"model"',
+            "stopped",
+        ):
+            self.assertIn(marker, swarm_collab, f"missing {marker!r} in swarm-collaboration.md")
+
+        self.assertIn("跨模块接口契约摘要", to_spec)
+        self.assertIn("多视角并行审查维度", to_spec)
+        self.assertIn("点对点协作", readme)
+        self.assertIn("热返工", readme)
+        for rel, content in (
+            ("skills/swarm-run/SKILL.md", swarm_run),
+            ("skills/swarm-run/references/swarm-collaboration.md", swarm_collab),
+            ("skills/to-spec/SKILL.md", to_spec),
+            ("README.md", readme),
+        ):
+            self.assertNotIn("swarm-build", content, f"unexpected swarm-build alias in {rel}")
 
 
 if __name__ == "__main__":

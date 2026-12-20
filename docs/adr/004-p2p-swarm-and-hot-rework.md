@@ -1,0 +1,6 @@
+# ADR 004: Enable P2P Swarm Collaboration and Sleep-Until-Final-Review Hot Rework
+
+- Status: active
+- Context: Hub-and-spoke `/swarm` orchestration routed every cross-worker question through the coordinator, killed workers right after integration, and cold-started fresh workers on review P1s, discarding warm implementation context for 2-5 worker feature teams.
+- Decision: Keep `workspace:"share"` write isolation, single-writer `integrator`, and from-scratch blind `reviewer`, while allowing board P2P `@` coordination under two vertical coordinator gates (merge gate and release/circuit-break gate). Require true `git merge` in `integrator`, keep coding workers and `integrator` sleeping (`waiting`) until final review passes for `--ff-only` hot rework (with cold-start fallback on repeated errors or diverged history), and move Route B collaboration details into `skills/swarm-run/references/swarm-collaboration.md`.
+- Consequences: Daily 2-5 worker teams resolve interface details and P1 fixes with warm context while preserving strict slice boundaries and deduplicated multi-perspective review; final cleanup must sweep orphan read-only helpers via `swarm{action:"status"}` because `kill` is non-cascading.

@@ -24,7 +24,7 @@ npx skills add gzy31007/agy-dev -g
 | `/agy-dev:to-spec` | 零追问浓缩当前会话已定规划与仓库锁定规范，默认写入 AGY 会话产物目录 |
 | `/agy-dev:create-verification` | 探测目标项目并实跑验真，创建或增量刷新项目专属 `VERIFICATION.md` 验收与审查剧本 |
 | `/agy-dev:debug-fix` | 依据真实报错线索复现故障、隔离根因、先报诊单获批后做最小修复或分流复杂问题 |
-| `/agy-dev:swarm-run` | 消费 spec 或会话规划执行纯 `build + review`（单模块子代理复审 / 多模块 `/swarm` 并行） |
+| `/agy-dev:swarm-run` | 消费 spec 或会话规划执行纯 `build + review`（单模块子代理复审 / 多模块原生 `/swarm` 点对点协作与热返工） |
 | `/agy-dev:swarm-ship` | 执行机械预检、输出三块抽检摘要并按授权完成合主干、PR 交接或语义化版本发版 |
 | `/agy-dev:swarm-retro` | 基于本地会话日志与 Git 历史提取真实摩擦信号并提出环境改进提案 |
 | `/agy-dev:skill-authoring` | 按最小增量与渐进披露原则设计、审计、精简与校验 Agent 技能包 |
