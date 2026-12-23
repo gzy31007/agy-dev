@@ -38,6 +38,14 @@ STRUCTURAL_FAIL_RE = re.compile(
 SEND_MSG_TOOLS = {"send_message", "post_message", "swarm_post"}
 BRAIN_SUBDIRS = ("antigravity", "antigravity-cli", "antigravity-ide")
 SUBAGENT_MARKER = "Created the following subagent:"
+ANSI_ESCAPE_RE = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]"
+    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
+    r"|\x1b[PX^_][^\x1b]*\x1b\\"
+    r"|\x1b[ -/]+[@-~]"
+    r"|\x1b[@-Z\\^_]"
+)
+CTRL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 MAX_USER_CHARS = 1500
 MAX_PLANNER_CHARS = 1500
@@ -84,6 +92,13 @@ def find_transcript(conv_id: str, brain_root: Path | None, home: Path | None = N
     return None
 
 
+def _sanitize_text(text: str) -> str:
+    """Strip terminal ANSI escape sequences and non-whitespace ASCII control characters."""
+    if not text:
+        return text
+    return CTRL_CHAR_RE.sub("", ANSI_ESCAPE_RE.sub("", text))
+
+
 def _decode_tool_text(val: object) -> str:
     """Unwrap JSON-encoded string arguments from tool_calls (including truncated ones)."""
     if not isinstance(val, str):
@@ -94,11 +109,11 @@ def _decode_tool_text(val: object) -> str:
             try:
                 decoded = json.loads(s)
                 if isinstance(decoded, str):
-                    return decoded
+                    return _sanitize_text(decoded)
             except json.JSONDecodeError:
                 pass
-        return s[1:].replace("\\n", "\n").replace('\\"', '"')
-    return val
+        return _sanitize_text(s[1:].replace("\\n", "\n").replace('\\"', '"'))
+    return _sanitize_text(val)
 
 
 def _strip_timestamps(text: str) -> str:
@@ -237,7 +252,7 @@ def _format_entry(obj: dict) -> str | None:
     step = obj.get("step_index")
     step_label = f"Step {step}" if step is not None else "Step ?"
     entry_type = str(obj.get("type") or "UNKNOWN")
-    content = str(obj.get("content") or "")
+    content = _sanitize_text(str(obj.get("content") or ""))
 
     if entry_type == "USER_INPUT":
         text = _truncate_head_tail(content, MAX_USER_CHARS)
@@ -273,7 +288,7 @@ def _format_entry(obj: dict) -> str | None:
     # GENERIC / COMMAND / TOOL / other tool results
     body = _strip_timestamps(content).strip()
     status = str(obj.get("status") or "").upper()
-    error = str(obj.get("error") or "").strip()
+    error = _sanitize_text(str(obj.get("error") or "")).strip()
     exit_code = obj.get("exit_code")
     is_file_or_search = bool(FILE_OR_SEARCH_HEAD_RE.match(body))
 
@@ -329,7 +344,7 @@ def digest_transcript(path: Path, conv_id: str, role: str) -> tuple[str, int, se
         block = _format_entry(obj)
         if block:
             blocks.append(block)
-    return "\n\n".join(blocks) + "\n", steps, child_ids
+    return _sanitize_text("\n\n".join(blocks) + "\n"), steps, child_ids
 
 
 def _make_filename(role: str, conv_id: str, used_names: set[str]) -> str:

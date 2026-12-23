@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -229,6 +230,60 @@ class DigestTranscriptTests(unittest.TestCase):
             self.assertIn("Checks: 1/2 passed, 1 failed", main_md)
             self.assertNotIn("INTERNAL_THINKING_SHOULD_BE_DROPPED", main_md)
             self.assertNotIn("BULKY_ARG_DROP", main_md)
+
+    def test_sanitizes_nul_control_chars_and_ansi_sequences(self) -> None:
+        conv_id = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+        with tempfile.TemporaryDirectory() as td:
+            brain = Path(td) / "brain"
+            out_dir = Path(td) / "out"
+            _write_transcript(brain, conv_id, [
+                {"step_index": 1, "type": "USER_INPUT", "content": "Check build\x07 with\tindent"},
+                {
+                    "step_index": 2,
+                    "type": "PLANNER_RESPONSE",
+                    "content": "\x1b[32mRunning build\x1b[0m",
+                    "tool_calls": [
+                        {"name": "run_command", "args": {"CommandLine": '"vite build \x00\x1b[33m--debug\x1b[0m"'}},
+                    ],
+                },
+                {
+                    "step_index": 3,
+                    "type": "GENERIC",
+                    "status": "FAILED",
+                    "exit_code": 1,
+                    "error": "\x1b[31mFatal\x00Error\x1b[0m",
+                    "content": (
+                        "\x1b]0;build-window\x07"
+                        "\x1b[31mError: Rollup failed on \x00commonjsHelpers.js\x1b[0m\n"
+                        "See \x1b]8;;https://example.com/docs\x1b\\guide\x1b]8;;\x1b\\\x07\x08\x7f\n"
+                        "\tkept-tab-line"
+                    ),
+                },
+            ])
+
+            proc = _run_py(
+                DIGEST_SCRIPT,
+                "--conversation-id",
+                conv_id,
+                "--brain-root",
+                str(brain),
+                "--output-dir",
+                str(out_dir),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            main_md = Path(data["files"][0]["path"]).read_text(encoding="utf-8")
+
+            self.assertNotIn("\x00", main_md)
+            self.assertIsNone(re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", main_md), main_md)
+            for remnant in ("[31m", "[32m", "[33m", "[0m", "build-window", "https://example.com/docs"):
+                self.assertNotIn(remnant, main_md)
+            self.assertIn("Check build with\tindent", main_md)
+            self.assertIn("Running build", main_md)
+            self.assertIn("FatalError", main_md)
+            self.assertIn("Error: Rollup failed on commonjsHelpers.js", main_md)
+            self.assertIn("See guide", main_md)
+            self.assertIn("\tkept-tab-line", main_md)
 
     def test_discovers_multi_profile_and_returns_exit_2_with_fix_on_errors(self) -> None:
         conv_id = "66666666-6666-4666-8666-666666666666"
@@ -1470,6 +1525,62 @@ class ValidatePluginTests(unittest.TestCase):
             ("README.md", readme),
         ):
             self.assertNotIn("swarm-build", content, f"unexpected swarm-build alias in {rel}")
+
+    def test_issue_11_12_14_15_skill_contract_guards(self) -> None:
+        to_spec = (REPO_ROOT / "skills" / "to-spec" / "SKILL.md").read_text(encoding="utf-8")
+        grilling = (REPO_ROOT / "skills" / "grilling" / "SKILL.md").read_text(encoding="utf-8")
+        swarm_run = (REPO_ROOT / "skills" / "swarm-run" / "SKILL.md").read_text(encoding="utf-8")
+        swarm_collab = (REPO_ROOT / "skills" / "swarm-run" / "references" / "swarm-collaboration.md").read_text(encoding="utf-8")
+
+        # Issue #11: to-spec manifest/test runner truth + glob/search-before-read
+        for marker in (
+            "package.json",
+            "pyproject.toml",
+            "Cargo.toml",
+            "go.mod",
+            "实际测试运行器",
+            "Vitest",
+            "Jest",
+            "先通过 `glob` 或搜索枚举确认路径存在，再批量读取源码文件",
+        ):
+            self.assertIn(marker, to_spec, f"missing #11 marker {marker!r} in to-spec")
+
+        # Issue #12: grilling migration lifecycle check + UI component source verification
+        for marker in (
+            "外部系统迁移",
+            "已停用",
+            "一次性迁出",
+            "持续增量",
+            "入口、角标或状态展示",
+            "只读核查对应导航或展示组件源码",
+        ):
+            self.assertIn(marker, grilling, f"missing #12 marker {marker!r} in grilling")
+
+        # Issue #14 (shared CSS/interface single ownership; quota/429 rules explicitly excluded)
+        for doc_name, doc in (
+            ("swarm-run/SKILL.md", swarm_run),
+            ("swarm-collaboration.md", swarm_collab),
+        ):
+            for marker in ("CSS Token", "@layer", "共享接口签名表", "单一所有权", "重定义同一组件类名"):
+                self.assertIn(marker, doc, f"missing #14 marker {marker!r} in {doc_name}")
+            self.assertNotIn("<= 15%", doc, f"unexpected excluded low-quota rule in {doc_name}")
+            self.assertNotIn("third-party usage limit reached", doc, f"unexpected excluded 429 rule in {doc_name}")
+        self.assertIn("共享样式 Token 与公共类名单一所有权摘要", to_spec)
+
+        # Issue #15: narrow monitor trigger, early kill on merge/quota pause, targeted-first in integrator/rework briefs
+        for doc_name, doc in (
+            ("swarm-run/SKILL.md", swarm_run),
+            ("swarm-collaboration.md", swarm_collab),
+        ):
+            self.assertNotIn("或含长链路跨模块联调", doc, f"stale monitor trigger in {doc_name}")
+            for marker in (
+                "并发写盘工位 >= 3 名",
+                "配额暂停期",
+                "提前 `kill`",
+                "单独重跑失败的单个测试文件",
+                "严禁每改一处就重跑全量 E2E",
+            ):
+                self.assertIn(marker, doc, f"missing #15 marker {marker!r} in {doc_name}")
 
 
 if __name__ == "__main__":
