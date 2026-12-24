@@ -1,8 +1,8 @@
 {
   "name": "agy-dev",
   "displayName": "AGY Dev",
-  "description": "AGY-native single-session workflow plugin for design-tree grilling, spec synthesis, project verification SOPs, controlled bug reproduction/diagnosis/fixing, parallel /swarm build+review, safe merge/release shipping, transcript retrospective, skill authoring, and devloop migration.",
+  "description": "AGY-native dual-mode collaboration plugin for software engineering and daily knowledge/office workflows, combining 8 on-demand skills, 4 built-in least-privilege agents, dynamic run_workflow fan-out, and native /swarm parallel execution.",
   "repository": "https://github.com/gzy31007/agy-dev",
   "license": "MIT",
-  "version": "0.7.0"
+  "version": "1.0.0"
 }

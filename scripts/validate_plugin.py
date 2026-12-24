@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate agy-dev plugin metadata, skill formatting, phrasing rules, and AGY strict schema."""
+"""Validate agy-dev plugin metadata, skills, agents, phrasing rules, and AGY strict schema."""
 from __future__ import annotations
 
 import argparse
@@ -7,10 +7,9 @@ import json
 import re
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
-from lint_skill import lint_skill
+from lint_skill import NAME_RE, lint_skill
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BANNED_PHRASES = ("不是", "不能", "不把", "不等于", "不能看作")
@@ -24,12 +23,40 @@ SECRET_PATTERNS = (
     ("email_address", re.compile(r"[A-Za-z0-9._%+-]+@(?!users\.noreply\.github\.com)[A-Za-z0-9.-]+\.[A-Za-z]{2,}")),
 )
 REQUIRED_MANIFEST_KEYS = ("name", "version", "description", "repository", "license")
+REQUIRED_AGENTS = ("agy-scout", "agy-code-reviewer", "agy-doc-reviewer", "agy-retro-reader")
+FORBIDDEN_AGENT_KEYS = ("model", "color")
+READONLY_WRITE_TOOLS = ("edit_file", "write_file")
+AGENT_FORBIDDEN_TOOLS: dict[str, tuple[str, ...]] = {
+    "agy-scout": ("edit_file", "write_file", "run_command"),
+    "agy-code-reviewer": ("edit_file", "write_file"),
+    "agy-doc-reviewer": ("edit_file", "write_file", "run_command"),
+    "agy-retro-reader": ("edit_file", "write_file", "run_command", "search_web"),
+}
+EXPECTED_REPO_SKILLS = 8
+EXPECTED_REPO_AGENTS = 4
+FORBIDDEN_ROOT_PATHS = (
+    "hooks.json",
+    "AGENTS.md",
+    ".agents/skills",
+    "rules",
+)
 
 
-def _check_paragraphs(lines: list[str], rel: str) -> list[str]:
+def _strip_frontmatter_lines(lines: list[str]) -> tuple[list[str], int]:
+    """Return (body_lines, line_offset) after stripping a leading YAML frontmatter block."""
+    if not lines or lines[0].strip() != "---":
+        return lines, 0
+    end_idx = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
+    if end_idx is None:
+        return lines, 0
+    return lines[end_idx + 1 :], end_idx + 1
+
+
+def _check_paragraphs(lines: list[str], rel: str, offset: int = 0) -> list[str]:
     in_code, run_lines, hits = False, 0, []
     num_prefixes = tuple(f"{n}." for n in range(1, 10))
-    for lineno, line in enumerate(lines, 1):
+    for idx, line in enumerate(lines, 1):
+        lineno = idx + offset
         s = line.strip()
         if s.startswith("```"):
             in_code, run_lines = not in_code, 0
@@ -49,7 +76,7 @@ def _scan_secrets(path: Path, rel: str) -> list[str]:
     for lineno, line in enumerate(text.splitlines(), 1):
         for label, pat in SECRET_PATTERNS:
             for m in pat.finditer(line):
-                if label == "email_address" and line[max(0, m.start() - 1):m.start()] == "@":
+                if label == "email_address" and line[max(0, m.start() - 1) : m.start()] == "@":
                     continue
                 hits.append(f"{rel}:{lineno}: secret_or_local_path({label})")
     return hits
@@ -74,8 +101,133 @@ def _scan_markdown_rules(path: Path, rel: str, check_style: bool) -> list[str]:
             if not in_code and "）**" in INLINE_CODE_RE.sub("", line):
                 hits.append(f"{rel}:{lineno}: cjk_paren_before_bold_close (move ） outside **)")
     if check_style:
-        hits.extend(_check_paragraphs(lines, rel))
+        body_lines, offset = _strip_frontmatter_lines(lines)
+        hits.extend(_check_paragraphs(body_lines, rel, offset=offset))
     return hits
+
+
+def _parse_agent_frontmatter(path: Path) -> tuple[dict[str, object] | None, dict[str, str], list[str]]:
+    """Parse agent YAML frontmatter supporting inline and block lists and booleans."""
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    if not lines or lines[0].strip() != "---":
+        return None, {}, ["missing opening YAML frontmatter '---' on line 1"]
+    end_idx = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
+    if end_idx is None:
+        return None, {}, ["missing closing YAML frontmatter '---'"]
+
+    parsed: dict[str, object] = {}
+    raw_vals: dict[str, str] = {}
+    errors: list[str] = []
+    i = 1
+    while i < end_idx:
+        raw = lines[i]
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            i += 1
+            continue
+        if ":" not in raw or raw[0].isspace():
+            errors.append(f"line {i + 1}: unexpected YAML syntax '{stripped}'")
+            i += 1
+            continue
+        key, val_part = raw.split(":", 1)
+        key = key.strip()
+        val = val_part.strip()
+        raw_vals[key] = val
+
+        if val == "":
+            items: list[str] = []
+            i += 1
+            while i < end_idx and (lines[i].startswith((" ", "\t")) or not lines[i].strip()):
+                sub = lines[i].strip()
+                if sub and sub.startswith("-"):
+                    item = sub[1:].strip().strip("\"'")
+                    if item:
+                        items.append(item)
+                elif sub:
+                    errors.append(f"line {i + 1}: unsupported nested YAML under '{key}': '{sub}'")
+                i += 1
+            parsed[key] = items
+            continue
+
+        if val.startswith("[") and val.endswith("]"):
+            inner = val[1:-1].strip()
+            items = [part.strip().strip("\"'") for part in inner.split(",") if part.strip().strip("\"'")] if inner else []
+            parsed[key] = items
+            i += 1
+            continue
+
+        low = val.lower()
+        if low in ("true", "false"):
+            parsed[key] = low == "true"
+        elif len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            parsed[key] = val[1:-1]
+        else:
+            parsed[key] = val
+        i += 1
+    return parsed, raw_vals, errors
+
+
+def _validate_agents(root: Path) -> tuple[list[Path], list[str]]:
+    """Validate agents/*.md frontmatter schema and least-privilege tool whitelists."""
+    errors: list[str] = []
+    agents_dir = root / "agents"
+    if not agents_dir.is_dir():
+        return [], ["missing agents/ directory"]
+
+    agent_files = sorted(p for p in agents_dir.iterdir() if p.is_file() and p.suffix.lower() == ".md")
+    if not agent_files:
+        return [], ["no agent definitions found under agents/"]
+
+    found_names = {p.stem for p in agent_files}
+    for req in REQUIRED_AGENTS:
+        if req not in found_names:
+            errors.append(f"agents/ missing required agent '{req}.md'")
+
+    for path in agent_files:
+        rel = path.relative_to(root).as_posix()
+        fm, raw_vals, parse_errs = _parse_agent_frontmatter(path)
+        errors.extend(f"{rel}: {err}" for err in parse_errs)
+        if fm is None:
+            continue
+
+        for forbidden_key in FORBIDDEN_AGENT_KEYS:
+            if forbidden_key in fm:
+                errors.append(f"{rel}: forbidden frontmatter key '{forbidden_key}'")
+
+        name = fm.get("name")
+        if not isinstance(name, str) or not name.strip():
+            errors.append(f"{rel}: missing required frontmatter key 'name'")
+        else:
+            if not NAME_RE.match(name) or len(name) > 64:
+                errors.append(f"{rel}: invalid kebab-case name '{name}'")
+            if name != path.stem:
+                errors.append(f"{rel}: frontmatter name '{name}' does not match filename stem '{path.stem}'")
+
+        desc = fm.get("description")
+        raw_desc = raw_vals.get("description", "")
+        if not isinstance(desc, str) or not desc.strip():
+            errors.append(f"{rel}: missing required frontmatter key 'description'")
+        elif not (len(raw_desc) >= 2 and raw_desc.startswith('"') and raw_desc.endswith('"')):
+            errors.append(f"{rel}: description must be a single-line double-quoted string")
+
+        if fm.get("subagent") is not True:
+            errors.append(f"{rel}: frontmatter must set 'subagent: true'")
+        if fm.get("mainAgent") is not False:
+            errors.append(f"{rel}: frontmatter must set 'mainAgent: false'")
+
+        tools = fm.get("tools")
+        if not isinstance(tools, list) or not tools or not all(isinstance(t, str) and t.strip() for t in tools):
+            errors.append(f"{rel}: frontmatter 'tools' must be a non-empty list")
+            continue
+
+        tool_set = set(tools)
+        forbidden_tools = AGENT_FORBIDDEN_TOOLS.get(path.stem, READONLY_WRITE_TOOLS)
+        for bad_tool in sorted(tool_set.intersection(forbidden_tools)):
+            errors.append(f"{rel}: forbidden tool '{bad_tool}' in least-privilege whitelist")
+        if path.stem != "agy-code-reviewer" and "run_command" in tool_set and "run_command" not in forbidden_tools:
+            errors.append(f"{rel}: forbidden tool 'run_command' for non-code-reviewer agent")
+
+    return agent_files, errors
 
 
 def validate_repo(root: Path, skip_agy: bool = False) -> list[str]:
@@ -96,15 +248,38 @@ def validate_repo(root: Path, skip_agy: bool = False) -> list[str]:
     if not gitattr.is_file() or "eol=lf" not in gitattr.read_text(encoding="utf-8", errors="replace"):
         errors.append("missing .gitattributes with eol=lf normalization")
 
+    for forbidden in FORBIDDEN_ROOT_PATHS:
+        if (root / forbidden).exists():
+            errors.append(f"forbidden path exists at plugin root: '{forbidden}'")
+
     skills_dir = root / "skills"
     skill_dirs = sorted(p for p in skills_dir.iterdir() if p.is_dir()) if skills_dir.is_dir() else []
     if not skill_dirs:
         errors.append("no skill directories found under skills/")
 
+    agent_files, agent_errors = _validate_agents(root)
+    errors.extend(agent_errors)
+
+    if root.resolve() == REPO_ROOT.resolve():
+        if len(skill_dirs) != EXPECTED_REPO_SKILLS:
+            errors.append(f"expected {EXPECTED_REPO_SKILLS} skills in repository, got {len(skill_dirs)}")
+        if len(agent_files) != EXPECTED_REPO_AGENTS:
+            errors.append(f"expected {EXPECTED_REPO_AGENTS} agents in repository, got {len(agent_files)}")
+
     readme_path = root / "README.md"
     readme_text = readme_path.read_text(encoding="utf-8", errors="replace") if readme_path.is_file() else ""
     if not readme_text:
         errors.append("missing README.md")
+
+    root_lint = root / "scripts" / "lint_skill.py"
+    skill_lint = root / "skills" / "skill-authoring" / "scripts" / "lint_skill.py"
+    if root_lint.is_file() and skill_lint.is_file():
+        if root_lint.read_bytes() != skill_lint.read_bytes():
+            errors.append(
+                "scripts/lint_skill.py and skills/skill-authoring/scripts/lint_skill.py must be byte-identical"
+            )
+    elif root.resolve() == REPO_ROOT.resolve():
+        errors.append("missing scripts/lint_skill.py or skills/skill-authoring/scripts/lint_skill.py")
 
     for sdir in skill_dirs:
         if sdir.name not in readme_text:
@@ -113,6 +288,10 @@ def validate_repo(root: Path, skip_agy: bool = False) -> list[str]:
         errors.extend(f"{sdir.name}: [ERROR] {msg}" for msg in lint_errs)
         errors.extend(f"{sdir.name}: [WARN] {msg}" for msg in lint_warns)
 
+    for agent_file in agent_files:
+        if agent_file.stem not in readme_text:
+            errors.append(f"README.md missing agent entry '{agent_file.stem}'")
+
     for path in sorted(root.rglob("*")):
         rel_parts = path.relative_to(root).parts
         if not path.is_file() or ".git" in rel_parts or "__pycache__" in rel_parts:
@@ -120,19 +299,32 @@ def validate_repo(root: Path, skip_agy: bool = False) -> list[str]:
         rel = path.relative_to(root).as_posix()
         errors.extend(_scan_secrets(path, rel))
         if path.suffix.lower() == ".md":
-            check_style = rel == "README.md" or rel.startswith("skills/")
+            check_style = rel == "README.md" or rel.startswith("skills/") or rel.startswith("agents/")
             errors.extend(_scan_markdown_rules(path, rel, check_style=check_style))
 
     agy_bin = None if skip_agy else shutil.which("agy")
     if agy_bin:
-        proc = subprocess.run([agy_bin, "plugin", "validate", "--strict", "--json", str(root)], capture_output=True, text=True, encoding="utf-8", errors="replace")
+        proc = subprocess.run(
+            [agy_bin, "plugin", "validate", "--strict", "--json", str(root)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
         if proc.returncode != 0:
             errors.append(f"agy plugin validate --strict failed (exit {proc.returncode}): {proc.stdout.strip()} {proc.stderr.strip()}")
         else:
             try:
                 data = json.loads(proc.stdout)
-                if data.get("components", {}).get("rules", 0) != 0:
-                    errors.append(f"agy plugin validate expected components.rules == 0, got {data.get('components')}")
+                components = data.get("components", {})
+                if components.get("rules", 0) != 0:
+                    errors.append(f"agy plugin validate expected components.rules == 0, got {components}")
+                if components.get("hooks", 0) != 0:
+                    errors.append(f"agy plugin validate expected components.hooks == 0, got {components}")
+                if components.get("skills") != len(skill_dirs):
+                    errors.append(f"agy plugin validate expected components.skills == {len(skill_dirs)}, got {components}")
+                if components.get("agents") != len(agent_files):
+                    errors.append(f"agy plugin validate expected components.agents == {len(agent_files)}, got {components}")
             except json.JSONDecodeError as exc:
                 errors.append(f"agy plugin validate invalid JSON output: {exc}")
     return errors

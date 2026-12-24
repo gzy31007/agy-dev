@@ -1,45 +1,67 @@
 # agy-dev
 
-Antigravity（AGY）原生单会话研发工作流插件，提供 9 个按需技能串联深度追问、规划固化、项目验收剧本生成、故障复现修复、并行编码审查、合入发版、环境复盘、技能编写与老仓迁移。
+Antigravity（AGY）原生双模协作插件，面向软件研发与日常学习办公两类场景。插件采用「薄通用核心 + 按需领域透镜」与混合双引擎（动态 `run_workflow` + 原生 `/swarm`），内置 8 个按需技能与 4 个最小权限专职角色包，保持零全局规则注入（`components.rules == 0`）与零 `hooks.json`。
 
 ## 安装与更新
 
-作为 AGY 原生插件安装（重复执行同一命令覆盖更新）：
+作为 AGY 原生插件安装（重复执行同一命令即可覆盖更新）：
 
 ```bash
 agy plugin install https://github.com/gzy31007/agy-dev
 ```
 
-若宿主仅加载纯技能目录，可使用跨平台命令安装本插件内技能：
+## 双模架构与引擎分工
 
-```bash
-npx skills add gzy31007/agy-dev -g
-```
+主链技能按任务本质自动挂载领域透镜，避免以 `.git` 目录存在与否机械切分场景：
 
-## 技能清单
+| 模式 | 适用场景 | 典型编排方式 |
+| --- | --- | --- |
+| 软件研发模式 | 功能开发、重构、缺陷排查、项目验收与分支发版 | 动态 `run_workflow` 并发摸底与多视角代码盲审；多模块并行改代码走原生 `/swarm`（工作树隔离 + 单写者合流） |
+| 学习办公模式 | 行业调研、报告撰写、多源资料综述、方案审校与会话复盘 | 动态 `run_workflow` 并行消化多源资料，草稿入会话临时目录，成品直落目标路径，经独立文档盲审后热修定稿 |
 
-| 技能 | 职责 |
-| --- | --- |
-| `/agy-dev:grilling` | 沿设计树深挖需求、评估可行性与优劣、探索实现路线与现成轮子并支持创意 Prototype，非代码任务保持轻量 |
-| `/agy-dev:to-spec` | 零追问浓缩当前会话已定规划与仓库锁定规范，默认写入 AGY 会话产物目录 |
-| `/agy-dev:create-verification` | 探测目标项目并实跑验真，创建或增量刷新项目专属 `VERIFICATION.md` 验收与审查剧本 |
-| `/agy-dev:debug-fix` | 依据真实报错线索复现故障、隔离根因、先报诊单获批后做最小修复或分流复杂问题 |
-| `/agy-dev:swarm-run` | 消费 spec 或会话规划执行纯 `build + review`（单模块子代理复审 / 多模块原生 `/swarm` 点对点协作与热返工） |
-| `/agy-dev:swarm-ship` | 执行机械预检、输出三块抽检摘要并按授权完成合主干、PR 交接或语义化版本发版 |
-| `/agy-dev:swarm-retro` | 基于本地会话日志与 Git 历史提取真实摩擦信号并提出环境改进提案 |
-| `/agy-dev:skill-authoring` | 按最小增量与渐进披露原则设计、审计、精简与校验 Agent 技能包 |
-| `/agy-dev:swarm-migrate` | 面向干净工作区扫描并经确认后将原 `devloop` 仓库一次性迁出至 `agy-dev` |
+## 技能清单（8 个）
+
+通用主链（5 个技能）同时服务软件研发与学习办公；研发专用（3 个技能）仅在代码仓场景按需触发：
+
+| 技能 | 分组 | 职责 |
+| --- | --- | --- |
+| `/agy-dev:grilling` | 通用主链 | 沿设计树分轮追问需求、可行性与边界，按需挂载工程透镜并调度只读侦察摸底 |
+| `/agy-dev:to-spec` | 通用主链 | 零追问浓缩当前会话共识为单份执行契约或任务简报，研发任务按需探测仓内规范 |
+| `/agy-dev:swarm-run` | 通用主链 | 双模执行与独立盲审引擎：研发任务按需走路线 A/B，知识任务并行消化并盲审定稿 |
+| `/agy-dev:swarm-retro` | 通用主链 | 脱水会话日志并用动态 `run_workflow` 并行提炼摩擦清单，无 Git 目录自动跳过 `git log` |
+| `/agy-dev:skill-authoring` | 通用主链 | 按最小增量与渐进披露原则设计、审计、精简与校验 Agent 技能包 |
+| `/agy-dev:create-verification` | 研发专用 | 探测目标仓库并实跑验真，创建或增量刷新项目专属 `VERIFICATION.md` 验收剧本 |
+| `/agy-dev:debug-fix` | 研发专用 | 依据真实报错复现故障、隔离根因，先报诊单获批后执行最小修复 |
+| `/agy-dev:swarm-ship` | 研发专用 | 执行机械预检、输出三块抽检摘要并按授权完成合主干、PR 交接或语义化发版 |
+
+## 内置专职角色包（4 个）
+
+`agents/` 目录提供 4 个 AGY 插件内置子代理，均配置显式最小权限工具白名单，严禁改写仓内文件：
+
+| 角色包 | 职责 | 工具白名单 |
+| --- | --- | --- |
+| `agy-scout` | 并行检索仓内文件或联网查证公开资料，返回带出处锚点的精炼事实 | `read_file`, `search_web` |
+| `agy-code-reviewer` | 只读代码并按需运行测试或构建命令验真，输出分级代码盲审裁决 | `read_file`, `run_command`, `manage_task` |
+| `agy-doc-reviewer` | 只读审校文档成稿并按需联网核查事实，输出分级修改意见 | `read_file`, `search_web` |
+| `agy-retro-reader` | 纯只读分析脱水会话摘要，提炼显性硬卡点与隐性软摩擦 | `read_file` |
 
 ## 可选配套
 
-需单界面 UI 审计时，可外挂安装 `gzy31007/devloop-skills` 中的 `loop-ui-audit` 技能。若通过 `npx skills add gzy31007/agy-dev -g` 安装，本仓 `grilling` 与 `devloop-skills` 同名技能互斥，同一宿主仅保留一份即可。
+需单界面前端视觉与交互审计时，可额外安装独立的 `loop-ui-audit` 技能。
 
-## 跨设备本地校验与自迭代
+## 本地校验与自迭代
 
-克隆本仓并在工作区打开后即可复用 `.agents/rules/agy-dev-repo.md` 规范，每次改动后执行以下命令验证并重装本地插件：
+克隆本仓并打开工作区即可复用 `.agents/rules/agy-dev-repo.md` 仓库规范，改动后执行以下命令校验并覆盖安装本地插件：
 
 ```bash
-python scripts/validate_plugin.py
-python -m unittest discover -s tests -v
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/validate_plugin.py
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
+agy plugin validate --strict --json .
 agy plugin install .
+```
+
+如需离线检查双模路由行为评测用例（零模型调用，按需手动执行），可运行：
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/eval_runner.py --dry-run
 ```

@@ -1,0 +1,370 @@
+#!/usr/bin/env python3
+"""Unit and contract tests for validate_plugin.py, agents/, eval_runner.py, and repo layout."""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+VALIDATE_SCRIPT = REPO_ROOT / "scripts" / "validate_plugin.py"
+EVAL_RUNNER_SCRIPT = REPO_ROOT / "scripts" / "eval_runner.py"
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+import validate_plugin  # noqa: E402
+
+EXPECTED_SKILLS = {
+    "create-verification",
+    "debug-fix",
+    "grilling",
+    "skill-authoring",
+    "swarm-retro",
+    "swarm-run",
+    "swarm-ship",
+    "to-spec",
+}
+EXPECTED_AGENTS = {
+    "agy-scout",
+    "agy-code-reviewer",
+    "agy-doc-reviewer",
+    "agy-retro-reader",
+}
+VALID_AGENT_TOOLS = {
+    "agy-scout": "[read_file, search_web]",
+    "agy-code-reviewer": "[read_file, run_command, manage_task]",
+    "agy-doc-reviewer": "[read_file, search_web]",
+    "agy-retro-reader": "[read_file]",
+}
+
+
+def _run_py(script: Path, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(script), *args],
+        cwd=str(cwd or REPO_ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+
+
+def _agent_md(name: str, tools: str, *, desc: str | None = None, subagent: str = "true", main_agent: str = "false", extra: str = "", body: str = "只读执行并输出结构化结论。\n") -> str:
+    desc_line = f'description: "用于 {name} 职责验证，禁止写盘。"\n' if desc is None else f"description: {desc}\n"
+    return (
+        "---\n"
+        f"name: {name}\n"
+        f"{desc_line}"
+        f"subagent: {subagent}\n"
+        f"mainAgent: {main_agent}\n"
+        f"tools: {tools}\n"
+        f"{extra}"
+        "---\n\n"
+        f"# {name}\n\n"
+        f"{body}"
+    )
+
+
+def _create_valid_plugin(root: Path) -> None:
+    (root / "plugin.json").write_text(
+        json.dumps({
+            "name": "demo-plugin",
+            "version": "1.0.0",
+            "description": "Demo plugin for validator unit tests.",
+            "repository": "https://example.com/demo/plugin",
+            "license": "MIT",
+        }),
+        encoding="utf-8",
+    )
+    (root / ".gitattributes").write_text("* text=auto eol=lf\n", encoding="utf-8")
+    agent_list = ", ".join(sorted(VALID_AGENT_TOOLS))
+    (root / "README.md").write_text(
+        f"# demo-plugin\n\nIncludes `demo-skill` and agents: {agent_list}.\n",
+        encoding="utf-8",
+    )
+    sdir = root / "skills" / "demo-skill"
+    sdir.mkdir(parents=True)
+    (sdir / "SKILL.md").write_text(
+        "---\n"
+        "name: demo-skill\n"
+        'description: "用于演示校验流程并输出结构化摘要，当测试需要最小合法技能包时触发，勿用于业务开发。"\n'
+        "---\n\n"
+        "# Demo Skill\n\n"
+        "按需执行演示步骤并返回结论。\n",
+        encoding="utf-8",
+    )
+    adir = root / "agents"
+    adir.mkdir()
+    for name, tools in VALID_AGENT_TOOLS.items():
+        (adir / f"{name}.md").write_text(_agent_md(name, tools), encoding="utf-8")
+
+
+class ValidatePluginUnitTests(unittest.TestCase):
+    def test_valid_minimal_fixture_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _create_valid_plugin(root)
+            errors = validate_plugin.validate_repo(root, skip_agy=True)
+            self.assertEqual(errors, [])
+
+    def test_readonly_agent_with_edit_or_write_tool_rejected(self) -> None:
+        for agent_name in ("agy-scout", "agy-code-reviewer", "agy-doc-reviewer", "agy-retro-reader"):
+            for bad_tool in ("edit_file", "write_file"):
+                with tempfile.TemporaryDirectory() as td:
+                    root = Path(td)
+                    _create_valid_plugin(root)
+                    (root / "agents" / f"{agent_name}.md").write_text(
+                        _agent_md(agent_name, f"[read_file, {bad_tool}]"),
+                        encoding="utf-8",
+                    )
+                    errors = validate_plugin.validate_repo(root, skip_agy=True)
+                    self.assertTrue(
+                        any(agent_name in e and bad_tool in e for e in errors),
+                        f"Expected {bad_tool} rejection for {agent_name}, got: {errors}",
+                    )
+
+    def test_non_code_reviewer_with_run_command_and_retro_with_search_web_rejected(self) -> None:
+        for agent_name in ("agy-scout", "agy-doc-reviewer", "agy-retro-reader"):
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                _create_valid_plugin(root)
+                (root / "agents" / f"{agent_name}.md").write_text(
+                    _agent_md(agent_name, "[read_file, run_command]"),
+                    encoding="utf-8",
+                )
+                errors = validate_plugin.validate_repo(root, skip_agy=True)
+                self.assertTrue(
+                    any(agent_name in e and "run_command" in e for e in errors),
+                    errors,
+                )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _create_valid_plugin(root)
+            (root / "agents" / "agy-retro-reader.md").write_text(
+                _agent_md("agy-retro-reader", "[read_file, search_web]"),
+                encoding="utf-8",
+            )
+            errors = validate_plugin.validate_repo(root, skip_agy=True)
+            self.assertTrue(
+                any("agy-retro-reader" in e and "search_web" in e for e in errors),
+                errors,
+            )
+
+    def test_agent_missing_required_frontmatter_or_forbidden_keys_rejected(self) -> None:
+        cases = (
+            ("missing_desc", _agent_md("agy-scout", "[read_file]", desc='""'), "description"),
+            ("unquoted_desc", _agent_md("agy-scout", "[read_file]", desc="unquoted desc"), "double-quoted"),
+            ("bad_subagent", _agent_md("agy-scout", "[read_file]", subagent="false"), "subagent: true"),
+            ("bad_main_agent", _agent_md("agy-scout", "[read_file]", main_agent="true"), "mainAgent: false"),
+            ("empty_tools", _agent_md("agy-scout", "[]"), "non-empty list"),
+            ("name_mismatch", _agent_md("wrong-name", "[read_file]"), "does not match"),
+            ("forbidden_model", _agent_md("agy-scout", "[read_file]", extra="model: demo\n"), "model"),
+            ("forbidden_color", _agent_md("agy-scout", "[read_file]", extra="color: blue\n"), "color"),
+        )
+        for label, content, needle in cases:
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                _create_valid_plugin(root)
+                (root / "agents" / "agy-scout.md").write_text(content, encoding="utf-8")
+                errors = validate_plugin.validate_repo(root, skip_agy=True)
+                self.assertTrue(any(needle in e for e in errors), f"{label}: {errors}")
+
+    def test_root_forbidden_files_rejected(self) -> None:
+        for rel in ("hooks.json", "AGENTS.md", ".agents/skills", "rules"):
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                _create_valid_plugin(root)
+                target = root / rel
+                if rel.endswith(".json") or rel.endswith(".md"):
+                    target.write_text("{}", encoding="utf-8")
+                else:
+                    target.mkdir(parents=True)
+                errors = validate_plugin.validate_repo(root, skip_agy=True)
+                self.assertTrue(any(rel in e for e in errors), f"{rel}: {errors}")
+
+    def test_agents_markdown_rules_enforced_and_frontmatter_lines_exempt_from_para_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _create_valid_plugin(root)
+            bad_body = (
+                "这句话包含旧版风格词。\n"
+                "这句话包含不能禁用词。\n"
+                "第一行\n第二行\n第三行\n第四行\n第五行\n"
+            )
+            (root / "agents" / "agy-scout.md").write_text(
+                _agent_md("agy-scout", "[read_file, search_web]", body=bad_body),
+                encoding="utf-8",
+            )
+            errors = validate_plugin.validate_repo(root, skip_agy=True)
+            joined = "\n".join(errors)
+            self.assertIn("style_word", joined)
+            self.assertIn("banned_phrase", joined)
+            self.assertIn("paragraph exceeds 4 lines", joined)
+
+    def test_validate_plugin_rejects_cjk_paren_before_bold_close(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            bad = Path(td) / "bad.md"
+            bad.write_text("普通正文 **方案（说明）**：会出错\n行内代码 `**示例（说明）**` 放行\n```md\n**代码块（说明）**\n```\n", encoding="utf-8")
+            hits = validate_plugin._scan_markdown_rules(bad, "agents/demo.md", check_style=True)
+            self.assertEqual(len(hits), 1, hits)
+            self.assertIn("cjk_paren_before_bold_close", hits[0])
+
+    def test_eval_runner_dry_run_and_list_pass(self) -> None:
+        proc_list = _run_py(EVAL_RUNNER_SCRIPT, "--list")
+        self.assertEqual(proc_list.returncode, 0, proc_list.stdout + proc_list.stderr)
+        self.assertIn("route-swarm-run-eng", proc_list.stdout)
+        self.assertIn("route-swarm-run-knowledge", proc_list.stdout)
+
+        proc_dry = _run_py(EVAL_RUNNER_SCRIPT, "--dry-run")
+        self.assertEqual(proc_dry.returncode, 0, proc_dry.stdout + proc_dry.stderr)
+        data = json.loads(proc_dry.stdout)
+        self.assertEqual(data["status"], "PASSED")
+        self.assertEqual(data["model_calls"], 0)
+        self.assertGreaterEqual(data["total_cases"], 8)
+        self.assertEqual(data["errors"], [])
+
+        proc_manual = _run_py(EVAL_RUNNER_SCRIPT)
+        self.assertEqual(proc_manual.returncode, 2)
+        manual_data = json.loads(proc_manual.stdout)
+        self.assertTrue(manual_data.get("fix"))
+
+        if str(SCRIPTS_DIR) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS_DIR))
+        import eval_runner  # noqa: E402
+        self.assertTrue(any(c["expect_trigger"] is False for c in eval_runner.EVAL_CASES))
+        authoring_case = next(c for c in eval_runner.EVAL_CASES if c["id"] == "route-skill-authoring")
+        self.assertEqual(authoring_case["bucket"], "direct_positive")
+
+        with tempfile.TemporaryDirectory() as td:
+            empty_root = Path(td)
+            proc_fail = _run_py(EVAL_RUNNER_SCRIPT, "--dry-run", "--root", str(empty_root))
+            self.assertEqual(proc_fail.returncode, 2)
+            fail_data = json.loads(proc_fail.stdout)
+            self.assertEqual(fail_data["status"], "FAILED")
+            self.assertEqual(fail_data["model_calls"], 0)
+            self.assertTrue(fail_data["errors"])
+            self.assertTrue(fail_data.get("fix"))
+            self.assertEqual(fail_data["passed"], 0)
+
+        with tempfile.TemporaryDirectory() as td:
+            partial_root = Path(td)
+            (partial_root / "skills" / "grilling").mkdir(parents=True)
+            (partial_root / "skills" / "grilling" / "SKILL.md").write_text("# grilling\n", encoding="utf-8")
+            (partial_root / "agents").mkdir()
+            (partial_root / "agents" / "agy-scout.md").write_text("# agy-scout\n", encoding="utf-8")
+            proc_partial = _run_py(EVAL_RUNNER_SCRIPT, "--dry-run", "--root", str(partial_root))
+            self.assertEqual(proc_partial.returncode, 2)
+            partial_data = json.loads(proc_partial.stdout)
+            self.assertEqual(partial_data["status"], "FAILED")
+            self.assertGreater(partial_data["passed"], 0)
+            self.assertLess(partial_data["passed"], partial_data["total_cases"])
+            self.assertTrue(partial_data.get("fix"))
+
+    def test_readme_missing_agent_and_lint_skill_mismatch_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _create_valid_plugin(root)
+            (root / "README.md").write_text("# demo-plugin\n\nIncludes `demo-skill`.\n", encoding="utf-8")
+            errors = validate_plugin.validate_repo(root, skip_agy=True)
+            self.assertTrue(any("README.md missing agent entry 'agy-scout'" in e for e in errors), errors)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _create_valid_plugin(root)
+            (root / "scripts").mkdir()
+            (root / "skills" / "skill-authoring" / "scripts").mkdir(parents=True)
+            (root / "scripts" / "lint_skill.py").write_text("# v1\n", encoding="utf-8")
+            (root / "skills" / "skill-authoring" / "scripts" / "lint_skill.py").write_text("# v2\n", encoding="utf-8")
+            errors = validate_plugin.validate_repo(root, skip_agy=True)
+            self.assertTrue(any("byte-identical" in e for e in errors), errors)
+
+    def test_lint_skill_copies_byte_identical(self) -> None:
+        root_lint = (REPO_ROOT / "scripts" / "lint_skill.py").read_bytes()
+        skill_lint = (REPO_ROOT / "skills" / "skill-authoring" / "scripts" / "lint_skill.py").read_bytes()
+        self.assertEqual(root_lint, skill_lint)
+
+    def test_repo_agents_valid_and_least_privilege(self) -> None:
+        agent_files, errors = validate_plugin._validate_agents(REPO_ROOT)
+        self.assertEqual(errors, [])
+        self.assertEqual({p.stem for p in agent_files}, EXPECTED_AGENTS)
+        for path in agent_files:
+            md_hits = validate_plugin._scan_markdown_rules(path, f"agents/{path.name}", check_style=True)
+            self.assertEqual(md_hits, [], f"Style violations in {path.name}: {md_hits}")
+
+
+class RepoContractTests(unittest.TestCase):
+    def test_validate_plugin_skip_agy_passes(self) -> None:
+        proc = _run_py(VALIDATE_SCRIPT, "--root", str(REPO_ROOT), "--skip-agy")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_eight_skills_four_agents_and_zero_migrated_skill_refs(self) -> None:
+        removed_skill = "swarm-" + "migrate"
+        skill_names = {p.name for p in (REPO_ROOT / "skills").iterdir() if p.is_dir()}
+        self.assertEqual(skill_names, EXPECTED_SKILLS)
+        self.assertFalse((REPO_ROOT / "skills" / removed_skill).exists())
+
+        agent_names = {p.stem for p in (REPO_ROOT / "agents").iterdir() if p.is_file() and p.suffix == ".md"}
+        self.assertEqual(agent_names, EXPECTED_AGENTS)
+
+        for forbidden in ("hooks.json", "AGENTS.md", ".agents/skills", "rules"):
+            self.assertFalse((REPO_ROOT / forbidden).exists(), f"forbidden root path exists: {forbidden}")
+
+        for path in REPO_ROOT.rglob("*"):
+            rel_parts = path.relative_to(REPO_ROOT).parts
+            if not path.is_file() or ".git" in rel_parts or "__pycache__" in rel_parts:
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            self.assertNotIn(removed_skill, text, f"stale reference in {path}")
+
+    def test_dual_mode_lenses_dynamic_workflow_and_agent_contracts(self) -> None:
+        to_spec_skill = (REPO_ROOT / "skills" / "to-spec" / "SKILL.md").read_text(encoding="utf-8")
+        eng_probe = REPO_ROOT / "skills" / "to-spec" / "references" / "engineering-probe.md"
+        swarm_run_skill = (REPO_ROOT / "skills" / "swarm-run" / "SKILL.md").read_text(encoding="utf-8")
+        eng_run = REPO_ROOT / "skills" / "swarm-run" / "references" / "engineering-run.md"
+        knowledge_wf = REPO_ROOT / "skills" / "swarm-run" / "references" / "knowledge-workflow.md"
+        swarm_collab = REPO_ROOT / "skills" / "swarm-run" / "references" / "swarm-collaboration.md"
+        fault_list = REPO_ROOT / "skills" / "swarm-run" / "references" / "fault-checklist.md"
+        retro_skill = (REPO_ROOT / "skills" / "swarm-retro" / "SKILL.md").read_text(encoding="utf-8")
+        eval_proto = (REPO_ROOT / "skills" / "skill-authoring" / "references" / "eval-protocol.md").read_text(encoding="utf-8")
+
+        for path in (eng_probe, eng_run, knowledge_wf, swarm_collab, fault_list):
+            self.assertTrue(path.is_file(), f"missing reference: {path}")
+
+        self.assertIn("references/engineering-probe.md", to_spec_skill)
+        self.assertIn("references/engineering-run.md", swarm_run_skill)
+        self.assertIn("references/knowledge-workflow.md", swarm_run_skill)
+        self.assertIn("references/swarm-collaboration.md", swarm_run_skill)
+        self.assertIn("references/fault-checklist.md", swarm_run_skill)
+
+        eng_run_text = eng_run.read_text(encoding="utf-8")
+        knowledge_text = knowledge_wf.read_text(encoding="utf-8")
+        for name, text in (
+            ("engineering-run.md", eng_run_text),
+            ("knowledge-workflow.md", knowledge_text),
+            ("swarm-retro/SKILL.md", retro_skill),
+        ):
+            self.assertIn("run_workflow", text, f"missing run_workflow in {name}")
+            self.assertIn("with_budget", text, f"missing with_budget in {name}")
+
+        self.assertIn("agy-scout", eng_run_text)
+        self.assertIn("agy-code-reviewer", eng_run_text)
+        self.assertIn("agy-scout", knowledge_text)
+        self.assertIn("agy-doc-reviewer", knowledge_text)
+        self.assertIn("agy-retro-reader", retro_skill)
+        self.assertIn("scripts/digest_transcript.py", retro_skill)
+        self.assertIn("eval_runner.py", eval_proto)
+
+        adr_files = sorted((REPO_ROOT / "docs" / "adr").glob("*.md"))
+        self.assertGreaterEqual(len(adr_files), 1)
+        for adr_path in adr_files:
+            line_count = len(adr_path.read_text(encoding="utf-8").splitlines())
+            self.assertLessEqual(line_count, 15, f"{adr_path.name} has {line_count} lines (limit 15)")
+
+
+if __name__ == "__main__":
+    unittest.main()

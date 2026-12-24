@@ -21,7 +21,13 @@ Pick 3–5 real historical tasks (not toy examples). Run each task **without** t
 
 Keep a change only if it raises pass rate, removes high-severity variance, or cuts retry loops without hurting neighboring tasks.
 
-## 3. Trajectory Diagnosis
+## 3. Manual Evaluation Scaffold
+For repeatable offline schema checks and optional on-demand live runs, use the `scripts/eval_runner.py` scaffold available in the `agy-dev` repository root (not present inside external project repositories; separate from routine `unittest` gates to avoid unintended daily model spend):
+
+- Run `PYTHONDONTWRITEBYTECODE=1 python3 scripts/eval_runner.py --dry-run` to validate case manifests offline with zero model calls.
+- Invoke live evaluation runs manually only when verifying major skill rewrites, routing changes, or base-model upgrades.
+
+## 4. Trajectory Diagnosis
 Inspect the tool-call trace, not just the final message:
 
 | Trace Symptom | Likely Root Cause | Minimal Fix |
@@ -34,5 +40,5 @@ Inspect the tool-call trace, not just the final message:
 | Repeated format/parse retries | Model asked to emulate rigid logic by hand | Extract a script with actionable error messages |
 | With-skill worse than baseline | Over-specified choreography blocks adaptation or conflicts with repo reality | Raise freedom level, delete speculative edge cases, or split skill |
 
-## 4. Post-Upgrade Pruning
+## 5. Post-Upgrade Pruning
 When moving to a stronger base model, re-run the paired tasks with temporary deletions of workflow guardrails and step-by-step hints. Permanently remove any instruction whose deletion causes zero regression.
