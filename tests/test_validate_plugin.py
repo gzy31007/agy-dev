@@ -365,6 +365,26 @@ class RepoContractTests(unittest.TestCase):
             line_count = len(adr_path.read_text(encoding="utf-8").splitlines())
             self.assertLessEqual(line_count, 15, f"{adr_path.name} has {line_count} lines (limit 15)")
 
+    def test_workflow_guardrails_avoid_max_tokens_and_set_review_limits(self):
+        skill_md_files = sorted((REPO_ROOT / "skills").rglob("*.md"))
+        for md_path in skill_md_files:
+            text = md_path.read_text(encoding="utf-8")
+            rel = md_path.relative_to(REPO_ROOT).as_posix()
+            self.assertNotIn(
+                "max_tokens=",
+                text,
+                f"with_budget in {rel} must not hardcode max_tokens= (cache_read_tokens inflates total_tokens)",
+            )
+
+        eng_run = (REPO_ROOT / "skills" / "swarm-run" / "references" / "engineering-run.md").read_text(
+            encoding="utf-8"
+        )
+        knowledge_wf = (REPO_ROOT / "skills" / "swarm-run" / "references" / "knowledge-workflow.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("with_budget(review, max_agents=3, max_seconds=3600)", eng_run)
+        self.assertIn("with_budget(audit_doc, max_agents=3, max_seconds=3600)", knowledge_wf)
+
 
 if __name__ == "__main__":
     unittest.main()

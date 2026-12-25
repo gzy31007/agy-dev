@@ -25,7 +25,7 @@ async def digest(scope):
         model="flash",
     ))
 
-extracts = await with_budget(digest, max_tokens=200_000, max_agents=5, max_seconds=300)
+extracts = await with_budget(digest, max_agents=5, max_seconds=300)
 for item in extracts: log(item)
 ```
 
@@ -39,7 +39,7 @@ for item in extracts: log(item)
 
 - **豁免边界**：仅纯一两句措辞微调或错别字修正豁免盲审；其余正式交付产出须接受独立只读盲审。
 - **单份轻量盲审**：常规文档直接调用 1 名干净 `agy-doc-reviewer`（`[read_file, search_web]`，严格只读禁写盘），传入目标成文路径、输入资料清单、目标受众与约束要求，输出带段落定位与修改建议的清单。
-- **多维度并发盲审**（长篇报告、多源综合调研或高严谨度交付时启用）：现场拼装动态 `run_workflow` 短脚本（带 `with_budget`），按维度并发调用 `agy-doc-reviewer`，主控去重合并为单一编号阻断/建议清单：
+- **多维度并发盲审**（长篇报告、多源综合调研或高严谨度交付时启用）：现场拼装动态 `run_workflow` 短脚本（带 `with_budget`，最多 3 名并发、超时最高 1 小时、不设 `max_tokens`），按维度并发调用 `agy-doc-reviewer`，主控去重合并为单一编号阻断/建议清单：
 
 ```python
 dims = [
@@ -56,7 +56,7 @@ async def audit_doc(scope):
         type_name="agy-doc-reviewer",
     ))
 
-reviews = await with_budget(audit_doc, max_tokens=300_000, max_agents=3, max_seconds=420)
+reviews = await with_budget(audit_doc, max_agents=3, max_seconds=3600)
 for item in reviews: log(item)
 ```
 

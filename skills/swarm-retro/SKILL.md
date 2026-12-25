@@ -30,7 +30,7 @@ async def analyze(scope):
         type_name="agy-retro-reader",
     ))
 
-findings = await with_budget(analyze, max_tokens=200_000, max_agents=4, max_seconds=240)
+findings = await with_budget(analyze, max_agents=4, max_seconds=240)
 for item in findings:
     log(item)
 ```
@@ -57,6 +57,6 @@ for item in findings:
 - **顺风零卡点直接跳过**：未出现返工、阻塞或纠偏的任务无需走本技能，严禁强行凑提案。
 - **非 Git 场景照常复盘**：脚本仅读取会话日志，无 Git 目录跳过 `git log` 即可，严禁因缺少仓库而中止。
 - **仅靠结构化记录发现子会话**：脱水脚本从协作工具调用与系统消息参数提取关联 ID，屏蔽外部正文里偶然提及的会话编号。
-- **严控预算与短片上限**：动态 `run_workflow` 始终包裹 `with_budget` 并限制并行切片不超过 4 片，避免把整包原始日志灌进主控上下文。
+- **严控并发、超时与短片上限**：动态 `run_workflow` 始终包裹 `with_budget` 限制并发数与超时（不设 `max_tokens`，避免缓存重读触发连坐取消），并限制并行切片不超过 4 片，避免把整包原始日志灌进主控上下文。
 - **先人工勾选再落盘**：复盘输出只提建议，未获用户确认前严禁自行修改仓库文件、技能正文或用户资料。
 - **解析不到环境变量时显式传参**：若宿主未注入 `ANTIGRAVITY_CONVERSATION_ID`，直接把刚结束主会话 ID 传给 `--conversation-id`。

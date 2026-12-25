@@ -19,7 +19,7 @@ async def scout(scope):
         model="flash",
     ))
 
-notes = await with_budget(scout, max_tokens=200_000, max_agents=4, max_seconds=240)
+notes = await with_budget(scout, max_agents=4, max_seconds=240)
 for item in notes: log(item)
 ```
 
@@ -57,7 +57,7 @@ for item in notes: log(item)
 编码与合流期严禁放审查员进场；合流入库锁定 `HEAD` 后开展独立盲审（只读禁改盘、严禁 `fork` 主控，仅认现场运行、真实 diff 与时间线截图）。
 
 - **普通改动**：调用 1 名干净 `agy-code-reviewer` 核验真实运行、`VERIFICATION.md` 冒烟路径与锁定规范。
-- **多视角并发盲审**（横跨前后端、含 Web/3D 界面或高风险安全面时启用）：优先用动态 `run_workflow`（带 `with_budget`）并行调用 2~3 个 `agy-code-reviewer` 分视角审查，由主控去重合并为单一编号 P1/P2 清单再派返工；需在 `/swarm` 中留存截图或交互协作时，亦可按 `references/swarm-collaboration.md` 起 2~3 名只读审查员：
+- **多视角并发盲审**（横跨前后端、含 Web/3D 界面或高风险安全面时启用）：优先用动态 `run_workflow`（带 `with_budget`，最多 3 名并发、超时最高 1 小时、不设 `max_tokens`）并行调用 2~3 个 `agy-code-reviewer` 分视角审查，由主控去重合并为单一编号 P1/P2 清单再派返工；需在 `/swarm` 中留存截图或交互协作时，亦可按 `references/swarm-collaboration.md` 起 2~3 名只读审查员：
 
 ```python
 angles = [
@@ -73,7 +73,7 @@ async def review(scope):
         type_name="agy-code-reviewer",
     ))
 
-reports = await with_budget(review, max_tokens=400_000, max_agents=3, max_seconds=600)
+reports = await with_budget(review, max_agents=3, max_seconds=3600)
 for item in reports: log(item)
 ```
 

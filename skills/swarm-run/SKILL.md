@@ -17,7 +17,7 @@ description: "Executes delivery and independent blind review for software engine
    - 涉及调研、论文、报告、学习笔记、制度方案或文档编撰 → 走知识与文档路径（加载 `references/knowledge-workflow.md`）。
    - 同时含写代码与写报告的混合任务 → 开跑前用一句话向用户确认分流路径，默认先收敛主目标再衔接次目标。
 3. **按需挂载领域透镜执行**：按所选透镜组织摸底、资料消化与正文或代码产出。
-   广度读入摸底与多源消化优先采用动态 `run_workflow` 短脚本（带 `with_budget` 上限）；仅在研发多模块并行写盘且需共享工作树协作时启用原生 `/swarm`。
+   广度读入摸底与多源消化优先采用动态 `run_workflow` 短脚本（带 `with_budget` 并发与超时护栏）；仅在研发多模块并行写盘且需共享工作树协作时启用原生 `/swarm`。
 4. **独立盲审与定向热修**：产出就绪后先锁定基线快照，再派生干净、严格只读的专职角色盲审挑刺。
    高风险或复杂任务通过动态 `run_workflow` 并发多视角盲审，主控去重合并为单一编号清单后再定向热修；纯微调豁免规则见对应透镜，连续返工满 2~3 轮即熔断交用户裁决。
 5. **交付验收与按需复盘提示**：核验成品完整、盲审期间基线零篡改、工作区无残留临时草稿。
@@ -35,7 +35,7 @@ description: "Executes delivery and independent blind review for software engine
 
 | 引擎或角色 | 定位与权限边界 | 适用时机 |
 | --- | --- | --- |
-| 动态 `run_workflow` | 现场拼装短 Python `Script`，不固化静态业务脚本；必带 `with_budget` 限制预算 | 广度摸底、多源资料并行消化、多视角只读盲审汇总 |
+| 动态 `run_workflow` | 现场拼装短 Python `Script`，不固化静态业务脚本；必带 `with_budget` 限制并发数与超时（不设 `max_tokens`） | 广度摸底、多源资料并行消化、多视角只读盲审汇总 |
 | 原生 `/swarm` | 提供隔离共享工作树与板面 P2P 横向直连，支持休眠热返工 | 仅限研发多模块并行写盘（路线 B） |
 | `agy-scout` | 只读侦察与网页查阅（`[read_file, search_web]`） | 跨文件摸底、多源资料并行精读与事实检索 |
 | `agy-code-reviewer` | 验真盲审员，可跑命令禁写盘（`[read_file, run_command, manage_task]`） | 研发单模块与多视角代码独立盲审 |
@@ -57,5 +57,5 @@ description: "Executes delivery and independent blind review for software engine
 - 遇到同时包含写代码与写报告的混合任务，开跑前必须先用一句话向用户确认分流路径。
 - 派发独立盲审前必须先锁定基线快照；未锁定基线禁止派审，避免无法核验静默篡改。
 - 独立盲审角色严格只读，禁止改写目标文件或成品；审后必须核验基线未被改动。
-- 动态 `run_workflow` 按当下任务现场拼装短脚本并挂载 `with_budget` 上限，禁止落地固化业务逻辑的静态 `.py` 脚本。
+- 动态 `run_workflow` 按当下任务现场拼装短脚本并挂载 `with_budget` 并发与超时护栏（不设 `max_tokens`，避免多轮缓存重读触发连坐取消），禁止落地固化业务逻辑的静态 `.py` 脚本。
 - 发生返工、报错或阻塞时，交付末尾附上主会话与子工位/子代理 ID 并提示 `/agy-dev:swarm-retro`；零卡点时省略。
