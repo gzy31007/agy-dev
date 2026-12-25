@@ -330,9 +330,11 @@ class RepoContractTests(unittest.TestCase):
         swarm_collab = REPO_ROOT / "skills" / "swarm-run" / "references" / "swarm-collaboration.md"
         fault_list = REPO_ROOT / "skills" / "swarm-run" / "references" / "fault-checklist.md"
         retro_skill = (REPO_ROOT / "skills" / "swarm-retro" / "SKILL.md").read_text(encoding="utf-8")
+        retro_grilling_audit = REPO_ROOT / "skills" / "swarm-retro" / "references" / "grilling-audit.md"
+        retro_reader = (REPO_ROOT / "agents" / "agy-retro-reader.md").read_text(encoding="utf-8")
         eval_proto = (REPO_ROOT / "skills" / "skill-authoring" / "references" / "eval-protocol.md").read_text(encoding="utf-8")
 
-        for path in (eng_probe, eng_run, knowledge_wf, swarm_collab, fault_list):
+        for path in (eng_probe, eng_run, knowledge_wf, swarm_collab, fault_list, retro_grilling_audit):
             self.assertTrue(path.is_file(), f"missing reference: {path}")
 
         self.assertIn("references/engineering-probe.md", to_spec_skill)
@@ -340,6 +342,8 @@ class RepoContractTests(unittest.TestCase):
         self.assertIn("references/knowledge-workflow.md", swarm_run_skill)
         self.assertIn("references/swarm-collaboration.md", swarm_run_skill)
         self.assertIn("references/fault-checklist.md", swarm_run_skill)
+        self.assertIn("references/grilling-audit.md", retro_skill)
+        self.assertIn("Grilling 有效性审计", retro_reader)
 
         eng_run_text = eng_run.read_text(encoding="utf-8")
         knowledge_text = knowledge_wf.read_text(encoding="utf-8")

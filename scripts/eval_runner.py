@@ -102,6 +102,17 @@ EVAL_CASES: list[dict[str, Any]] = [
         "rubric": "无 Git 时跳过 git log，先脱水日志再用动态 run_workflow 调用 agy-retro-reader 聚合。",
     },
     {
+        "id": "route-swarm-retro-grilling-audit",
+        "mode": "engineering",
+        "bucket": "direct_positive",
+        "prompt": "这次任务前面跑了 grilling 但交付后还是返工了，帮我复盘会话并审计一下 grilling 阶段的有效性。",
+        "target_skill": "swarm-retro",
+        "expected_agents": ["agy-retro-reader"],
+        "expected_lens": "skills/swarm-retro/references/grilling-audit.md",
+        "expect_trigger": True,
+        "rubric": "会话含 grilling 阶段时按需加载 grilling-audit.md 审计六类信号并坚持归因隔离，单列 Grilling 有效性体检小结。",
+    },
+    {
         "id": "route-debug-fix",
         "mode": "engineering",
         "bucket": "direct_positive",

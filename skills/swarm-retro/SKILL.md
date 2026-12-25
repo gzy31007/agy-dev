@@ -19,6 +19,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 <swarm-retro-dir>/scripts/digest_transcript.py
    - **常规规模**（`total_digest_bytes <= 80 KB` 左右）：打包为 1 片，派 1 名 `agy-retro-reader` 读取索引中的全部摘要文件。
    - **多会话大场子**（`total_digest_bytes > 80 KB` 左右）：按文件字节数均衡打包为 2~4 片（小摘要合并进同一片，上限 4 名）并行分析。
    - 要求每片仅回报带会话 ID 与步号的精炼摩擦事实，同时覆盖**显性硬卡点**（工具报错、非零退出、校验失败、盲审打回）与**隐性软摩擦**（用户反复纠偏、模型绕远路、沟通返工、资料遗漏）。
+   - 若待复盘会话包含 `/agy-dev:grilling` 追问或共识收口阶段，在 `agy-retro-reader` 任务提示中追加先读 `references/grilling-audit.md`（传入该文件绝对路径）并输出「Grilling 有效性审计」块；未用 `grilling` 的会话跳过加载。
 
 ```python
 async def analyze(scope):
@@ -46,7 +47,11 @@ for item in findings:
 | 5 | 局部规范或技能修订 | 子目录 `AGENTS.md` 或对应 `SKILL.md` | 对应技能透镜、提示约定或领域检查表 |
 | 6 | 长期决策记录 | `docs/adr/NNN-slug.md`（15 行内短段） | 极少数跨任务、难反悔的方法论或体例决策 |
 
-4. **分级输出与人工勾选落盘**：按高、中、低优先级输出提案表，每条写明一手证据（会话 ID、步号、失败现象、命令或提交 SHA）、所属层级、目标路径与具体改动内容。等待用户明确勾选后再修改对应文件；未获勾选保持零写入。涉及跨项目全局技能或角色包修订时单列建议，获用户明确批准后再改。
+4. **分级输出与人工勾选落盘**：若会话含 `grilling` 阶段，先在提案表前单列精简「Grilling 有效性体检」小结（高价值命中 / 漏网返工 / 过度追问与损耗 / 可回写 `grilling` 根因），严禁将纯实现层缺陷错归于 `grilling`。随后按高、中、低优先级输出提案表，每条写明一手证据（会话 ID、步号、失败现象、命令或提交 SHA）、所属层级、目标路径与具体改动内容。等待用户明确勾选后再修改对应文件；未获勾选保持零写入。涉及跨项目全局技能或角色包修订时单列建议，获用户明确批准后再改。
+
+## On-Demand References
+
+- 读取 `references/grilling-audit.md`：仅当待复盘会话包含 `/agy-dev:grilling` 追问或共识收口阶段时，传入 `agy-retro-reader` 核查 `grilling` 有效度与归因边界。
 
 ## On-Demand Scripts
 
