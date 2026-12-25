@@ -310,6 +310,68 @@ class ValidatePluginUnitTests(unittest.TestCase):
         skill_lint = (REPO_ROOT / "skills" / "skill-authoring" / "scripts" / "lint_skill.py").read_bytes()
         self.assertEqual(root_lint, skill_lint)
 
+    def test_lint_skill_rejects_root_abs_path_and_dead_reference_links(self) -> None:
+        import lint_skill as lint_mod  # noqa: E402
+
+        with tempfile.TemporaryDirectory() as td:
+            sdir = Path(td) / "demo-skill"
+            (sdir / "references").mkdir(parents=True)
+            (sdir / "SKILL.md").write_text(
+                "---\n"
+                "name: demo-skill\n"
+                'description: "Audits sample files. Use when auditing demo inputs. Do not use for production deploys."\n'
+                "---\n\n"
+                "# Demo Skill\n\n"
+                "Read `references/guide.md` when needed. Bad path: /root/secret/project.\n",
+                encoding="utf-8",
+            )
+            (sdir / "references" / "guide.md").write_text(
+                "# Guide\n\n"
+                "See `references/missing.md`, [bare](missing.md), [bad](../assets/nope.md), "
+                "[double](references/missing2.md), [escape](../../outside.md), and /root/another/path.\n",
+                encoding="utf-8",
+            )
+            errors, _ = lint_mod.lint_skill(sdir)
+            joined = "\n".join(errors)
+            self.assertIn("/root/secret/project", joined)
+            self.assertIn("/root/another/path", joined)
+            self.assertIn("references/missing.md", joined)
+            self.assertIn("missing.md", joined)
+            self.assertIn("../assets/nope.md", joined)
+            self.assertIn("../../outside.md", joined)
+            self.assertIn("escapes skill directory", joined)
+            # Markdown link target should not be double-reported by REF_INTERNAL_RE.
+            self.assertEqual(sum(1 for e in errors if "references/missing2.md" in e), 1, errors)
+
+        with tempfile.TemporaryDirectory() as td:
+            sdir = Path(td) / "clean-skill"
+            (sdir / "references").mkdir(parents=True)
+            (sdir / "SKILL.md").write_text(
+                "---\n"
+                "name: clean-skill\n"
+                'description: "Audits sample files. Use when auditing demo inputs. Do not use for production deploys."\n'
+                "---\n\n"
+                "# Clean Skill\n\n"
+                "Read `references/a.md` and `references/b.md` when needed.\n"
+                "Valid URL https://example.com/root/docs and relative path src/root/index.ts stay clean.\n",
+                encoding="utf-8",
+            )
+            (sdir / "references" / "a.md").write_text(
+                "# A\n\n"
+                "Cross link to `references/b.md`, [B](./b.md), [B2](b.md), "
+                "[Phone](tel:+123456), [FTP](ftp://example.com/a), "
+                "https://docs.example.com/references/api.md, other-skill/references/foo.md, "
+                "and inline syntax example `[label](path/to/file.md)`.\n\n"
+                "```python\n"
+                "result = handlers[event_type](payload)\n"
+                "```\n",
+                encoding="utf-8",
+            )
+            (sdir / "references" / "b.md").write_text("# B\n\nClean content.\n", encoding="utf-8")
+            errors, warnings = lint_mod.lint_skill(sdir)
+            self.assertEqual(errors, [])
+            self.assertEqual(warnings, [])
+
     def test_repo_agents_valid_and_least_privilege(self) -> None:
         agent_files, errors = validate_plugin._validate_agents(REPO_ROOT)
         self.assertEqual(errors, [])

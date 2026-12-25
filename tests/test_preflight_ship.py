@@ -459,6 +459,139 @@ class PreflightShipTests(unittest.TestCase):
             self.assertEqual(main_rel_data["stacked_branches"], [])
             self.assertFalse(any("unmerged local feature branch" in w for w in main_rel_data["warnings"]))
 
+    def test_reviewed_sha_detects_post_review_commits_and_max_files_truncates(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            self._init_repo_on_main(repo)
+            subprocess.run(["git", "checkout", "-b", "feat/review-check"], cwd=str(repo), check=True, capture_output=True)
+            (repo / "a.txt").write_text("reviewed\n", encoding="utf-8")
+            self._commit_all(repo, "feat: reviewed baseline")
+            reviewed_sha = subprocess.run(
+                ["git", "rev-parse", "HEAD"], cwd=str(repo), check=True, capture_output=True, text=True
+            ).stdout.strip()
+
+            # When HEAD == reviewed_sha, zero unreviewed commits.
+            proc_exact = _run_py(
+                PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--mode", "merge", "--reviewed-sha", reviewed_sha
+            )
+            self.assertEqual(proc_exact.returncode, 0, proc_exact.stdout + proc_exact.stderr)
+            exact_data = json.loads(proc_exact.stdout)
+            self.assertEqual(exact_data["reviewed_sha"], reviewed_sha)
+            self.assertEqual(exact_data["unreviewed_commits_after_review"], [])
+            self.assertEqual(exact_data["unreviewed_files_after_review"], [])
+            self.assertFalse(any("unreviewed commit" in w for w in exact_data["warnings"]))
+
+            # Add post-review commit touching 5 files and test both --reviewed-sha and --max-files.
+            for idx in range(5):
+                (repo / f"extra_{idx}.txt").write_text(f"v{idx}\n", encoding="utf-8")
+            self._commit_all(repo, "hotfix: post-review addition")
+
+            proc_unrev = _run_py(
+                PREFLIGHT_SHIP_SCRIPT,
+                "--cwd",
+                str(repo),
+                "--mode",
+                "merge",
+                "--reviewed-sha",
+                reviewed_sha,
+                "--max-files",
+                "3",
+            )
+            self.assertEqual(proc_unrev.returncode, 0, proc_unrev.stdout + proc_unrev.stderr)
+            unrev_data = json.loads(proc_unrev.stdout)
+            self.assertEqual(unrev_data["unreviewed_commits_after_review"], ["hotfix: post-review addition"])
+            self.assertEqual(len(unrev_data["unreviewed_files_after_review"]), 5)
+            self.assertTrue(any("1 unreviewed commit" in w for w in unrev_data["warnings"]), unrev_data["warnings"])
+            self.assertEqual(unrev_data["changed_files_total"], 6)
+            self.assertTrue(unrev_data["changed_files_truncated"])
+            self.assertEqual(len(unrev_data["changed_files"]), 3)
+            self.assertTrue(any("truncated to first 3 of 6" in w for w in unrev_data["warnings"]), unrev_data["warnings"])
+
+            # Invalid reviewed SHA emits a warning cleanly without crashing.
+            proc_bad = _run_py(
+                PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--mode", "merge", "--reviewed-sha", "deadbeef1234"
+            )
+            self.assertEqual(proc_bad.returncode, 0, proc_bad.stdout + proc_bad.stderr)
+            bad_data = json.loads(proc_bad.stdout)
+            self.assertEqual(bad_data["reviewed_sha"], "")
+            self.assertTrue(any("could not be resolved" in w for w in bad_data["warnings"]), bad_data["warnings"])
+
+            # --max-files 0 returns full list without truncation.
+            proc_unlim = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--mode", "merge", "--max-files", "0")
+            self.assertEqual(proc_unlim.returncode, 0, proc_unlim.stdout + proc_unlim.stderr)
+            unlim_data = json.loads(proc_unlim.stdout)
+            self.assertFalse(unlim_data["changed_files_truncated"])
+            self.assertEqual(len(unlim_data["changed_files"]), 6)
+
+            # Negative --max-files is blocked with exit 2 and actionable fix.
+            proc_neg = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--mode", "merge", "--max-files", "-1")
+            self.assertEqual(proc_neg.returncode, 2, proc_neg.stdout + proc_neg.stderr)
+            neg_data = json.loads(proc_neg.stdout)
+            self.assertEqual(neg_data["status"], "BLOCKED")
+            self.assertEqual(neg_data["blockers"][0]["code"], "INVALID_MAX_FILES")
+            self.assertTrue(neg_data["blockers"][0].get("fix"))
+
+            # Non-ancestor --reviewed-sha emits a clear warning.
+            subprocess.run(["git", "checkout", "-b", "feat/other", "main"], cwd=str(repo), check=True, capture_output=True)
+            (repo / "other.txt").write_text("other\n", encoding="utf-8")
+            self._commit_all(repo, "feat: other branch")
+            other_sha = subprocess.run(
+                ["git", "rev-parse", "HEAD"], cwd=str(repo), check=True, capture_output=True, text=True
+            ).stdout.strip()
+            subprocess.run(["git", "checkout", "feat/review-check"], cwd=str(repo), check=True, capture_output=True)
+            proc_non_anc = _run_py(
+                PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--mode", "merge", "--reviewed-sha", other_sha
+            )
+            self.assertEqual(proc_non_anc.returncode, 0, proc_non_anc.stdout + proc_non_anc.stderr)
+            non_anc_data = json.loads(proc_non_anc.stdout)
+            self.assertTrue(any("not an ancestor" in w for w in non_anc_data["warnings"]), non_anc_data["warnings"])
+
+            # Empty-message commit after reviewed SHA still triggers unreviewed warning.
+            head_before_empty = subprocess.run(
+                ["git", "rev-parse", "HEAD"], cwd=str(repo), check=True, capture_output=True, text=True
+            ).stdout.strip()
+            (repo / "silent.txt").write_text("silent\n", encoding="utf-8")
+            subprocess.run(["git", "add", "-A"], cwd=str(repo), check=True, capture_output=True)
+            subprocess.run(
+                ["git", "commit", "--allow-empty-message", "-m", ""], cwd=str(repo), check=True, capture_output=True
+            )
+            proc_empty_msg = _run_py(
+                PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--mode", "merge", "--reviewed-sha", head_before_empty
+            )
+            self.assertEqual(proc_empty_msg.returncode, 0, proc_empty_msg.stdout + proc_empty_msg.stderr)
+            empty_msg_data = json.loads(proc_empty_msg.stdout)
+            self.assertIn("A\tsilent.txt", empty_msg_data["unreviewed_files_after_review"])
+            self.assertTrue(any("1 unreviewed commit" in w for w in empty_msg_data["warnings"]), empty_msg_data["warnings"])
+
+        # Remote changed files truncation emits warning consistently even when changed_files is not truncated.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            origin = root / "origin.git"
+            repo = root / "repo"
+            subprocess.run(["git", "init", "--bare", "-b", "main", str(origin)], check=True, capture_output=True)
+            repo.mkdir()
+            self._init_repo_on_main(repo)
+            subprocess.run(["git", "remote", "add", "origin", str(origin)], cwd=str(repo), check=True, capture_output=True)
+            subprocess.run(["git", "push", "-u", "origin", "main"], cwd=str(repo), check=True, capture_output=True)
+            for idx in range(5):
+                (repo / f"main_{idx}.txt").write_text(f"{idx}\n", encoding="utf-8")
+            self._commit_all(repo, "chore: local main batch")
+            subprocess.run(["git", "checkout", "-b", "feat/small"], cwd=str(repo), check=True, capture_output=True)
+            (repo / "feat_only.txt").write_text("f\n", encoding="utf-8")
+            self._commit_all(repo, "feat: one file")
+
+            proc_rem = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--mode", "merge", "--max-files", "3")
+            self.assertEqual(proc_rem.returncode, 0, proc_rem.stdout + proc_rem.stderr)
+            rem_data = json.loads(proc_rem.stdout)
+            self.assertFalse(rem_data["changed_files_truncated"])
+            self.assertTrue(rem_data["remote_changed_files_truncated"])
+            self.assertEqual(rem_data["remote_changed_files_total"], 6)
+            self.assertEqual(len(rem_data["remote_changed_files"]), 3)
+            self.assertTrue(
+                any("Remote changed file list truncated to first 3 of 6" in w for w in rem_data["warnings"]),
+                rem_data["warnings"],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

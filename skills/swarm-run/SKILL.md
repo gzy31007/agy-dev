@@ -10,7 +10,7 @@ description: "Executes delivery and independent blind review for software engine
 
 ## Workflow
 
-1. **载入契约与约束锁定**：若上下文提供 `Spec: <path>`，直读其目标、豁免项、锁定约束与验收标准，仅对既有输入路径做轻量存在性核验，避免重复通读全量材料。
+1. **载入契约与约束锁定**：若上下文提供 `Spec: <path>`，直读其目标、豁免项、锁定约束、关键接口简表与验收标准，仅对既有输入路径做轻量存在性核验，避免重复通读全量材料。
    若直接从当前会话进入且无前置简报，按对应领域透镜快速盘点适用规范、资料清单与用户豁免项；锁定条款作阻断项，未锁定主观润色归非阻塞建议。
 2. **按任务本质语义分流**：严禁以 `.git` 目录存在与否推断场景，一律按目标与交付物语义分流：
    - 涉及代码、配置、构建、测试或架构改动 → 走研发执行路径（加载 `references/engineering-run.md`）。
@@ -19,8 +19,8 @@ description: "Executes delivery and independent blind review for software engine
 3. **按需挂载领域透镜执行**：按所选透镜组织摸底、资料消化与正文或代码产出。
    广度读入摸底与多源消化优先采用动态 `run_workflow` 短脚本（带 `with_budget` 并发与超时护栏）；仅在研发多模块并行写盘且需共享工作树协作时启用原生 `/swarm`。
 4. **独立盲审与定向热修**：产出就绪后先锁定基线快照，再派生干净、严格只读的专职角色盲审挑刺。
-   高风险或复杂任务通过动态 `run_workflow` 并发多视角盲审，主控去重合并为单一编号清单后再定向热修；纯微调豁免规则见对应透镜，连续返工满 2~3 轮即熔断交用户裁决。
-5. **交付验收与按需复盘提示**：核验成品完整、盲审期间基线零篡改、工作区无残留临时草稿。
+   高风险或复杂任务通过动态 `run_workflow` 并发多视角盲审，待全部已派审查员均对最新基线回报完毕并由主控去重合并为单一编号清单后再定向热修或放行；纯微调豁免规则见对应透镜，连续返工满 2~3 轮即熔断交用户裁决。
+5. **交付验收与后续衔接**：核验成品完整、盲审期间基线零篡改、工作区无残留临时草稿；研发交付后即使用户口头要求「ship / 合入 / 发版」，一律交 `/agy-dev:swarm-ship` 跑机械预检，严禁裸执行 `git merge` 或 `git push`。
    发生返工、报错或阻塞时，交付末尾打印当前主会话 ID 与子工位/子代理 ID 列表并提示 `/agy-dev:swarm-retro`；顺风零卡点时省略。
 
 ## 场景分流与基线对照
@@ -40,7 +40,6 @@ description: "Executes delivery and independent blind review for software engine
 | `agy-scout` | 只读侦察与网页查阅（`[read_file, search_web]`） | 跨文件摸底、多源资料并行精读与事实检索 |
 | `agy-code-reviewer` | 验真盲审员，可跑命令禁写盘（`[read_file, run_command, manage_task]`） | 研发单模块与多视角代码独立盲审 |
 | `agy-doc-reviewer` | 文档审校盲审员（`[read_file, search_web]`） | 学习办公成品事实出处、逻辑遗漏与可读性盲审 |
-| `agy-retro-reader` | 日志复盘分析员（`[read_file]`） | 由 `/agy-dev:swarm-retro` 调用，提炼会话摩擦事实 |
 
 > 在动态 `run_workflow` 中调用上述内置角色包时，统一传入无前缀短名 `type_name`（如 `type_name="agy-scout"`）。
 
@@ -53,9 +52,7 @@ description: "Executes delivery and independent blind review for software engine
 
 ## Gotchas
 
-- 严禁凭 `.git` 目录存在与否判断任务场景，必须按实际交付物与任务语义分流。
-- 遇到同时包含写代码与写报告的混合任务，开跑前必须先用一句话向用户确认分流路径。
-- 派发独立盲审前必须先锁定基线快照；未锁定基线禁止派审，避免无法核验静默篡改。
-- 独立盲审角色严格只读，禁止改写目标文件或成品；审后必须核验基线未被改动。
-- 动态 `run_workflow` 按当下任务现场拼装短脚本并挂载 `with_budget` 并发与超时护栏（不设 `max_tokens`，避免多轮缓存重读触发连坐取消），禁止落地固化业务逻辑的静态 `.py` 脚本。
-- 发生返工、报错或阻塞时，交付末尾附上主会话与子工位/子代理 ID 并提示 `/agy-dev:swarm-retro`；零卡点时省略。
+- **先锁基线再派审**：派发独立盲审前必须先提交或记录校验指纹，审后核验基线零篡改；多视角盲审必须等全部已派审查员对最新 `HEAD` 均返回 `PASS` 方可清场放行。
+- **动态脚本零静态沉淀**：`run_workflow` 按当下任务现场拼装短脚本并挂载 `with_budget`（严禁设 `max_tokens`），禁止落地固化业务逻辑的静态 `.py` 脚本。
+- **严防绕过发版预检**：验收后即使用户口头说「ship / 合入 / 发版」，一律交 `/agy-dev:swarm-ship` 跑机械预检，严禁在主干直接合入或推送。
+- **按需衔接复盘**：发生返工、报错或阻塞时，交付末尾附上主会话与子工位/子代理 ID 并提示 `/agy-dev:swarm-retro`；零卡点时省略。

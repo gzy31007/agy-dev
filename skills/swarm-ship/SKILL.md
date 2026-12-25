@@ -6,25 +6,27 @@ disable-model-invocation: true
 
 # swarm-ship · AGY 原生合入与发版交付
 
-承接 `/agy-dev:swarm-run` 或本地独立验证完成后的交付收口，保持无状态与零本地凭据写入。所有高风险写库、打标与远端推送动作均在预检通过并获用户明确拍板后执行。
+承接 `/agy-dev:swarm-run` 或本地独立验证完成后的交付收口，保持无状态与零本地凭据写入。所有高风险写库、打标与远端推送动作均在机械预检通过并满足授权条件后执行。
 
 ## Workflow
 
-1. **运行机械预检**：先执行零依赖预检脚本核查工作树、分支基线、主干分叉、敏感信息与标签冲突。若返回 `BLOCKED`（退出码 `2`），按 `blockers[].fix` 原样汇报并停手，严禁跳过预检。
+1. **运行机械预检**：先执行零依赖预检脚本核查工作树、分支基线、主干分叉、敏感信息、审后未审提交与标签冲突；若已知上一轮独立盲审通过的基线提交，必传 `--reviewed-sha <已审SHA>`。若返回 `BLOCKED`（退出码 `2`），按 `blockers[].fix` 原样汇报并停手，严禁跳过预检。
 
 ```bash
-python <swarm-ship-dir>/scripts/preflight_ship.py --cwd . --mode <merge|release|pr> [--base <主干>] [--tag vX.Y.Z]
+PYTHONDONTWRITEBYTECODE=1 python3 <swarm-ship-dir>/scripts/preflight_ship.py --cwd . --mode <merge|release|pr> [--base <主干>] [--tag vX.Y.Z] [--reviewed-sha <已审SHA>]
 ```
 
-2. **输出三块抽检摘要并一次拍板**：在改动主干或远端前，零写盘展示以下三块内容，并在回复正文直接列出带编号的具体可选项请用户一次性确认合并方式与是否推送远端（严禁仅留冒号或依赖外部弹窗组件；未获明确授权时默认仅本地落地）。
+2. **输出三块抽检摘要与授权判定**：在改动主干或远端前，零写盘展示以下三块内容（跨会话或压缩后发版仅依据 `spec.md` 与 Git 预检状态，严禁翻读原始 `transcript.jsonl` 日志）：
 
 | 摘要块 | 必填内容 |
 | --- | --- |
-| `改动概览` | 目标模式、当前分支、目标主干、`HEAD` SHA、待交付文件清单；当预检 `local_base_ahead > 0` 时，须显式标注「本地主干先于远端 N 个提交，若授权推送将一并推出」；当 `stacked_branches` 非空时，须显式列出这些未合入主干的本地特性分支并提示本次交付会连带打包其提交 |
+| `改动概览` | 目标模式、当前分支、目标主干、`HEAD` SHA、待交付文件清单（文件数超截断上限时写明总数与摘要）；若预检 `local_base_ahead > 0`、`stacked_branches` 非空或 `unreviewed_commits_after_review` 非空，须逐项显式标出连带范围与审后未审提交 |
 | `实跑证据` | 本次交付前通过的校验、构建与测试结果（含范围与结论） |
-| `风险与回滚` | 可逆性评估（本地合入可逆、远端标签与 Release 难逆）与一条可执行回滚命令 |
+| `风险与回滚` | 可逆性评估（本地合入可逆、远端标签与 Release 难逆）、审后未审改动风险提示与一条可执行回滚命令 |
 
-若预检报出 `local_base_ahead > 0` 或非空 `stacked_branches` 警告，且用户回复未显式点名目标分支（尤其跨 `/compact` 或同条消息混发其他斜杠指令时），先用一句话复核待交付分支与连带范围，获明确确认后再执行合入与 `git push`。
+   - **默认一次拍板**：在回复正文直接列出带编号的具体可选项（合入方式、是否推送远端；若分支混杂多个不相关主题，额外提供「按主题拆分为多条提交」选项），严禁仅留冒号或依赖外部弹窗组件；未获明确授权时默认仅本地落地。
+   - **免冗余二次确认豁免**：仅在 `merge` 或 `pr` 模式下，当用户首轮指令已同时明确指定「合入策略（如 squash / ff-only）、目标分支与是否推送远端」，且 `preflight_ship.py` 返回 `READY` 且 `warnings` 为空（零 `local_base_ahead`、零 `stacked_branches`、零 `unreviewed_commits_after_review`）时，输出三块摘要后可直接执行交付，免去冗余二次确认。凡属 `release` 打标发版、存在任何预检告警或存在未审追加提交，一律停下复核待用户明确确认后再写库。
+   - **拆提交后必复测**：若用户选择或手工拆分、改写提交历史，完成拆改后必须重新运行核心验证测试确认全绿，再执行合入或推送。
 
 3. **按三档模式执行交付**：严格遵循用户拍板的模式与远端授权边界。
 
@@ -38,12 +40,11 @@ python <swarm-ship-dir>/scripts/preflight_ship.py --cwd . --mode <merge|release|
 
 ## On-Demand Scripts
 
-- 每次执行合入、发版或 PR 交接前必须运行 `scripts/preflight_ship.py` 完成机械预检。
+- 每次执行合入、发版或 PR 交接前直接运行 `scripts/preflight_ship.py` 完成机械预检（带 `PYTHONDONTWRITEBYTECODE=1 python3`，无须通读脚本源码）。
 
 ## Gotchas
 
-- **严禁强推或改写已推送历史**：任何情况下禁止使用 `--force` 或 `--force-with-lease` 覆盖共享主干与已发标签。
-- **主干分叉先同步再复测**：检测到 `BASE_DIVERGED` 时立即停止合并，先在特性分支同步主干并重跑测试。
-- **远端推送必须显式授权**：用户仅确认「合入」而未提及推送远端时，默认停在本地主干或本地标签并汇报推送命令。
-- **双基线与叠枝先复核分支再写库**：预检存在 `local_base_ahead > 0` 或非空 `stacked_branches` 警告且用户回复未显式点名目标分支时，必须先用一句话确认目标分支，杜绝跨 `/compact` 或指令串写误合误推。
-- **发版标签属单向门**：打 `vX.Y.Z` 标签前须先核对版本号文件已同步更新且所有测试全绿。
+- **严禁强推与改写远端历史**：任何情况下禁止使用 `--force` 或 `--force-with-lease` 覆盖共享主干与已发标签；检测到 `BASE_DIVERGED` 必须先在特性分支同步主干并复测。
+- **审后追增与告警必拦停**：传入 `--reviewed-sha` 检出未审提交，或存在 `local_base_ahead` / `stacked_branches` 告警时，严禁套用免确认豁免，须提示补跑增量盲审或由用户显式拍板。
+- **远端推送与发版标签守边界**：未显式授权推送远端时默认停在本地；打 `vX.Y.Z` 单向门标签前须核对版本号文件全部同步且测试全绿。
+- **跨会话发版零翻日志**：新会话或压缩后执行交付仅读 `spec.md` 与 Git 预检结果，严禁翻读原始 `transcript.jsonl`。

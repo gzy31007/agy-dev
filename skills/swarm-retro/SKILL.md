@@ -5,7 +5,7 @@ description: "Dehydrates local AGY main and child session transcripts into compa
 
 # swarm-retro · 跨场景会话复盘引擎
 
-聚焦消除后续任务会反复撞上的硬卡点与隐性软摩擦，同时覆盖软件研发与日常学习办公会话。主控上下文较轻时直接调用；上下文偏大时先 `/compact` 再执行。
+聚焦消除后续任务会反复撞上的硬卡点、流程绕审隐患与隐性软摩擦，同时覆盖软件研发与日常学习办公会话。上下文偏大时先单独发送 `/compact`，压缩完成后再于下一条消息发送 `/agy-dev:swarm-retro`（勿与 `/compact` 合并在同一行，避免丢失技能正文）。
 
 ## Workflow
 
@@ -18,13 +18,14 @@ PYTHONDONTWRITEBYTECODE=1 python3 <swarm-retro-dir>/scripts/digest_transcript.py
 2. **动态 `run_workflow` 并行调用 `agy-retro-reader`**：主控严禁直接通读原始 `transcript.jsonl` 或把大段摘要塞满自身上下文。按索引输出中的 `total_digest_bytes` 与文件列表做分片规划，现场拼装短 Python `Script` 调用 `run_workflow`，统一使用内置只读角色 `agy-retro-reader`（无前缀短名 `type_name="agy-retro-reader"`）与 `with_budget` 护栏：
    - **常规规模**（`total_digest_bytes <= 80 KB` 左右）：打包为 1 片，派 1 名 `agy-retro-reader` 读取索引中的全部摘要文件。
    - **多会话大场子**（`total_digest_bytes > 80 KB` 左右）：按文件字节数均衡打包为 2~4 片（小摘要合并进同一片，上限 4 名）并行分析。
-   - 要求每片仅回报带会话 ID 与步号的精炼摩擦事实，同时覆盖**显性硬卡点**（工具报错、非零退出、校验失败、盲审打回）与**隐性软摩擦**（用户反复纠偏、模型绕远路、沟通返工、资料遗漏）。
-   - 若待复盘会话包含 `/agy-dev:grilling` 追问或共识收口阶段，在 `agy-retro-reader` 任务提示中追加先读 `references/grilling-audit.md`（传入该文件绝对路径）并输出「Grilling 有效性审计」块；未用 `grilling` 的会话跳过加载。
+   - 要求每片回报带会话 ID 与步号的精炼摩擦事实，覆盖**显性硬卡点**（工具报错、非零退出、校验失败、盲审打回）、**流程与绕审摩擦**（跳过盲审、主干直改业务代码、技能护栏缺口）及**隐性软摩擦**（用户反复纠偏、模型绕远路、重复读档、沟通返工）。
+   - 若待复盘会话包含 `/agy-dev:grilling` 追问或共识收口阶段，在 `agy-retro-reader` 任务提示中追加先读 `references/grilling-audit.md`（传入该文件绝对路径）并按其结构追加「Grilling 有效性审计」块；未用 `grilling` 的会话跳过加载。
+   - 若用户主动显式调用本技能复盘一次顺风零报错会话，改为 1 片轻量快扫核验流程卫生与潜在隐性损耗，确认零重大摩擦即可收口，严禁强行凑提案。
 
 ```python
 async def analyze(scope):
     return await parallel(shards, lambda paths: agent(
-        "只读分析以下摘要文件，输出显性硬卡点与隐性软摩擦清单，每条附会话 ID、步号与事实依据：\n"
+        "只读分析以下摘要文件，输出显性硬卡点、流程绕审摩擦与隐性软摩擦清单，每条附会话 ID、步号与事实依据：\n"
         + "\n".join(paths),
         schema={"type": "string"},
         role="Retro reader",
@@ -47,7 +48,9 @@ for item in findings:
 | 5 | 局部规范或技能修订 | 子目录 `AGENTS.md` 或对应 `SKILL.md` | 对应技能透镜、提示约定或领域检查表 |
 | 6 | 长期决策记录 | `docs/adr/NNN-slug.md`（15 行内短段） | 极少数跨任务、难反悔的方法论或体例决策 |
 
-4. **分级输出与人工勾选落盘**：若会话含 `grilling` 阶段，先在提案表前单列精简「Grilling 有效性体检」小结（高价值命中 / 漏网返工 / 过度追问与损耗 / 可回写 `grilling` 根因），严禁将纯实现层缺陷错归于 `grilling`。随后按高、中、低优先级输出提案表，每条写明一手证据（会话 ID、步号、失败现象、命令或提交 SHA）、所属层级、目标路径与具体改动内容。等待用户明确勾选后再修改对应文件；未获勾选保持零写入。涉及跨项目全局技能或角色包修订时单列建议，获用户明确批准后再改。
+4. **分级输出与受控落盘边界**：若会话含 `grilling` 阶段，先在提案表前按 `references/grilling-audit.md` 输出精简体检小结，坚持归因隔离（严禁将纯实现层缺陷错归于 `grilling`）。随后按高、中、低优先级输出提案表，每条写明一手证据（会话 ID、步号、失败现象、命令或提交 SHA）、所属层级、目标路径与具体改动内容，等待用户明确勾选后再动手；未获勾选保持零写入。
+   - **原地落盘严格边界**：复盘收口时获批的原地修改**仅限规则文档、仓库说明、技能/角色正文、校验脚本配置或纯单元测试补充**，改动任何代码/脚本/测试前须先只读核对目标符号签名与上下文。
+   - **业务源码严禁主干裸改**：凡涉及业务源码修复或功能改动，**严禁在主分支（如 `main`/`master`）顺手原地改码或直推**；一律转入正常特性/修复分支、补跑定向与回归测试并经独立复审（如交 `/agy-dev:debug-fix` 或 `/agy-dev:swarm-run`）。涉及跨项目全局技能或角色包修订时单列建议，获用户明确批准后再改。
 
 ## On-Demand References
 
@@ -55,13 +58,12 @@ for item in findings:
 
 ## On-Demand Scripts
 
-- 出现返工、报错、阻塞或反复纠偏时运行 `scripts/digest_transcript.py`（传入 `--conversation-id`；有显式子代理或协作会话 ID 时追加 `--extra-ids <id1,id2>`；需自定义输出目录时追加 `--output-dir <path>`）。
+- 复盘会话时运行 `scripts/digest_transcript.py`（传入 `--conversation-id`；有显式子代理或协作会话 ID 时追加 `--extra-ids <id1,id2>`；需自定义输出目录时追加 `--output-dir <path>`）。
 
 ## Gotchas
 
-- **顺风零卡点直接跳过**：未出现返工、阻塞或纠偏的任务无需走本技能，严禁强行凑提案。
-- **非 Git 场景照常复盘**：脚本仅读取会话日志，无 Git 目录跳过 `git log` 即可，严禁因缺少仓库而中止。
-- **仅靠结构化记录发现子会话**：脱水脚本从协作工具调用与系统消息参数提取关联 ID，屏蔽外部正文里偶然提及的会话编号。
-- **严控并发、超时与短片上限**：动态 `run_workflow` 始终包裹 `with_budget` 限制并发数与超时（不设 `max_tokens`，避免缓存重读触发连坐取消），并限制并行切片不超过 4 片，避免把整包原始日志灌进主控上下文。
-- **先人工勾选再落盘**：复盘输出只提建议，未获用户确认前严禁自行修改仓库文件、技能正文或用户资料。
-- **解析不到环境变量时显式传参**：若宿主未注入 `ANTIGRAVITY_CONVERSATION_ID`，直接把刚结束主会话 ID 传给 `--conversation-id`。
+- **业务源码禁主干裸改**：复盘原地落盘仅限规则、文档、技能或纯单测；发现业务源码缺陷必须走分支、测试与独立审查，严禁借复盘名义在 `main` 裸改直推。
+- **改码前先核对签名**：落实任何已勾选的脚本或单测改动前，先只读核验目标文件真实符号签名与行上下文。
+- **严控并发与切片上限**：动态 `run_workflow` 始终包裹 `with_budget`（严禁设 `max_tokens`），并行切片上限 4 片；主控严禁直读原始 `transcript.jsonl`。
+- **缺环境变量显式传参**：宿主未注入 `ANTIGRAVITY_CONVERSATION_ID` 时，显式把刚结束主会话 ID 传给 `--conversation-id`；子会话仅靠脚本从结构化工具与系统记录中提取。
+- **避免同行混发 `/compact`**：压缩会话后单独在新消息调用本技能，防止技能指令正文被压缩链路吞掉。

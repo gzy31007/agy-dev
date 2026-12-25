@@ -1,44 +1,49 @@
-# Skill Evaluation & Debugging Protocol
+# 技能评测与轨迹诊断协议
 
-Evaluate skills empirically instead of judging prose quality. Separate **routing accuracy** (did it load at the right time?) from **execution delta** (did loading it improve the result?).
+用真实运行证据评估技能质量，避免单凭文案观感下判断。评测须将**路由准确率**（该触发时是否准确加载）与**执行增量**（加载后产出是否优于裸跑或改前版本）分开衡量。
 
-## 1. Trigger Test Set
-Run prompts without naming the skill explicitly. Start with 8–12 cases:
+## 1. 触发测试矩阵
 
-| Bucket | Count | Goal | Expected |
-| :--- | :--- | :--- | :--- |
-| **Direct positive** | 2–3 | Matches primary task wording | Trigger |
-| **Indirect positive** | 2–3 | Paraphrases intent without obvious keywords | Trigger |
-| **Near-miss negative** | 3–4 | Shares vocabulary with adjacent workflows | Do NOT trigger |
-| **Unrelated negative** | 1–2 | Routine general request | Do NOT trigger |
+测试提示词严禁直接点名技能名称，每项技能起步准备 8~12 条用例：
 
-## 2. Paired Task Comparison
-Pick 3–5 real historical tasks (not toy examples). Run each task **without** the skill (baseline) and **with** the skill under the same model and tool setup.
+| 用例桶 | 建议条数 | 验证目标 | 预期结果 |
+| --- | --- | --- | --- |
+| **直接正触发** | 2~3 | 命中核心任务表述与高频关键词 | 触发 |
+| **间接正触发** | 2~3 | 换用自然意图表达、不含显性关键词 | 触发 |
+| **近义负触发** | 3~4 | 与相邻技能共享部分词汇但属排除范围 | 不触发 |
+| **无关负触发** | 1~2 | 日常通用问答或简单计算 | 不触发 |
 
-| Task ID | Baseline Pass | With-Skill Pass | Tool Calls (Base → Skill) | Observed Failure / Regressions |
-| :--- | :--- | :--- | :--- | :--- |
-| T1 | Pass / Fail | Pass / Fail | e.g., 12 → 7 | Record exact missed invariant |
+## 2. 配对任务前后对照
 
-Keep a change only if it raises pass rate, removes high-severity variance, or cuts retry loops without hurting neighboring tasks.
+选取 3~5 个真实历史任务（勿用玩具示例），在同一模型与工具配置下对比**无技能基线**（或改前版本）与**加载技能**（或改后版本）的表现：
 
-## 3. Manual Evaluation Scaffold
-For repeatable offline schema checks and optional on-demand live runs, use the `scripts/eval_runner.py` scaffold available in the `agy-dev` repository root (not present inside external project repositories; separate from routine `unittest` gates to avoid unintended daily model spend):
+| 任务编号 | 基线结果 | 加载/改后结果 | 工具调用次数（前 → 后） | 观察到的缺陷或回归 |
+| --- | --- | --- | --- | --- |
+| T1 | 通过 / 失败 | 通过 / 失败 | 如 12 → 7 | 记录具体漏掉的不变量或额外损耗 |
 
-- Run `PYTHONDONTWRITEBYTECODE=1 python3 scripts/eval_runner.py --dry-run` to validate case manifests offline with zero model calls.
-- Invoke live evaluation runs manually only when verifying major skill rewrites, routing changes, or base-model upgrades.
+仅当改动确实提升通过率、消除高危波动或减少无效重试且未拖累相邻任务时，才予以保留。
 
-## 4. Trajectory Diagnosis
-Inspect the tool-call trace, not just the final message:
+## 3. 离线清单校验与按需在线评测
 
-| Trace Symptom | Likely Root Cause | Minimal Fix |
-| :--- | :--- | :--- |
-| Skill never loaded | `description` misses user vocabulary or reads like a slogan | Add concrete action/artifact terms from real prompts |
-| Skill loaded on wrong task | Broad verbs or missing exclusion boundary | Narrow scope and add explicit `Do not use for` item |
-| Reference file never read | Missing or vague branch condition in `SKILL.md` | Specify exact trigger event + relative path |
-| Reference files always bulk-read | Core defaults buried outside `SKILL.md` | Inline the 80% default case; leave only exceptions in `references/` |
-| Written constraint ignored | Instruction buried in bloated prose or conflicts with another rule | Cut unrelated lines, resolve conflicts, or enforce via `scripts/` |
-| Repeated format/parse retries | Model asked to emulate rigid logic by hand | Extract a script with actionable error messages |
-| With-skill worse than baseline | Over-specified choreography blocks adaptation or conflicts with repo reality | Raise freedom level, delete speculative edge cases, or split skill |
+如需校验静态路由契约或复用离线用例清单，可使用仓库根目录的 `eval_runner.py` 脚手架（仅存于插件源码仓根目录，不随业务项目分发，且与日常 `unittest` 隔离以避免无意消耗在线模型额度）：
 
-## 5. Post-Upgrade Pruning
-When moving to a stronger base model, re-run the paired tasks with temporary deletions of workflow guardrails and step-by-step hints. Permanently remove any instruction whose deletion causes zero regression.
+- 运行 `PYTHONDONTWRITEBYTECODE=1 python3 scripts/eval_runner.py --dry-run --strict-lenses` 零模型调用校验用例结构、目标技能与参考透镜覆盖完整性。
+- 仅在重大技能改写、路由边界调整或基础模型升级时，按需在临时目录手动开展在线真实模型对照评测。
+
+## 4. 轨迹根因诊断表
+
+排查问题时务必检查工具调用轨迹，而非只看最终回复正文：
+
+| 轨迹现象 | 常见根因 | 最小修复动作 |
+| --- | --- | --- |
+| 技能从未加载 | `description` 缺少用户真实词汇或写成空泛口号 | 从失败提问中提取具体动作词与交付物名补入描述 |
+| 在无关任务上误加载 | 动词过于宽泛或缺少邻近任务排除条款 | 收窄适用范围，把误触发场景直接写入排除子句 |
+| 参考文档从未按需读取 | `SKILL.md` 未写清分支触发事件或相对路径模糊 | 补齐显式分支触发条件与正斜杠相对路径 |
+| 参考文档每次全量通读 | 核心默认规则被埋进子文件，或脚本未标明直接运行 | 将八成高频默认收口进 `SKILL.md`，脚本显式标注直接执行勿通读源码 |
+| 已写明的约束被忽略 | 条款被冗余段落淹没，或与其他规则存在冲突 | 清理周边噪音、消除冲突，或下沉到 `scripts/` 机械拦截 |
+| 反复因格式或解析重试 | 强迫模型手工模拟刚性解析或结构校验 | 抽离为零依赖标准库脚本并输出带 `fix` 的自纠报错 |
+| 加载技能反而不如基线 | 过度编排卡死模型灵活性，或与真实仓库现状冲突 | 提高步骤自由度、删除臆想边缘条款或拆分巨型技能 |
+
+## 5. 基础模型升级后的减法复测
+
+迁移至更强基础模型后，临时删去部分逐步提示与流程护栏并重跑配对任务；凡删去后零回归且不增加波动的条款，可永久清理以保持技能轻盈。

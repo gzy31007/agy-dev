@@ -14,9 +14,12 @@ import sys
 ALLOWED_DIRS = {"references", "scripts", "assets"}
 NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 REF_RE = re.compile(r"(?:references|scripts|assets)/[A-Za-z0-9._/<>*+-]+")
+REF_INTERNAL_RE = re.compile(r"(?<![A-Za-z0-9._/:~-])references/[A-Za-z0-9._/<>*+-]+")
+MD_REL_LINK_RE = re.compile(r"\]\((?!(?:[A-Za-z][A-Za-z0-9+.-]*:|#|/))([^)\s#]+)(?:#[^)\s]*)?\)")
+INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
 WIN_REF_RE = re.compile(r"(?:references|scripts|assets)\\[^\s`'\"\)\]]+")
 ABS_PATH_RE = re.compile(
-    r"(?:/Users/[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+|[A-Za-z]:\\[A-Za-z0-9._\\-]+)"
+    r"(?:(?<![A-Za-z0-9._/:~-])(?:/Users/[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+|/root/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)|[A-Za-z]:\\[A-Za-z0-9._\\-]+)"
 )
 PERSON_RE = re.compile(r"^(?:i|we|you)\b", re.IGNORECASE)
 
@@ -134,6 +137,113 @@ def parse_frontmatter(
 
 def is_ignored(rel_parts: tuple[str, ...]) -> bool:
     return any(part.startswith(".") or part == "__pycache__" for part in rel_parts)
+
+
+def _strip_fenced_and_inline_code(text: str) -> tuple[str, str]:
+    """Return (prose_without_code, text_without_prose_md_links) for safe reference link scanning."""
+    prose_lines: list[str] = []
+    ref_scan_lines: list[str] = []
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        if not in_fence:
+            if stripped.startswith(("```", "~~~")):
+                ch = stripped[0]
+                n = len(stripped) - len(stripped.lstrip(ch))
+                if n >= 3:
+                    in_fence = True
+                    fence_char = ch
+                    fence_len = n
+                    continue
+        else:
+            if stripped.startswith(fence_char * fence_len) and stripped.lstrip(fence_char).strip() == "":
+                in_fence = False
+                fence_char = ""
+                fence_len = 0
+            continue
+
+        # Outside fenced code blocks: strip inline code for MD link detection,
+        # but preserve inline code for REF_INTERNAL_RE while stripping prose MD links to avoid duplicates.
+        prose_lines.append(INLINE_CODE_RE.sub("", line))
+        parts: list[str] = []
+        last = 0
+        for m in INLINE_CODE_RE.finditer(line):
+            parts.append(MD_REL_LINK_RE.sub("]( )", line[last : m.start()]))
+            parts.append(m.group(0))
+            last = m.end()
+        parts.append(MD_REL_LINK_RE.sub("]( )", line[last:]))
+        ref_scan_lines.append("".join(parts))
+
+    return "\n".join(prose_lines), "\n".join(ref_scan_lines)
+
+
+def _check_reference_docs(
+    skill_dir: Path,
+    existing_files: set[str],
+    files_by_dir: dict[str, list[str]],
+) -> list[str]:
+    """Validate references/*.md for hardcoded machine paths, backslashes, and broken relative links."""
+    errors: list[str] = []
+    resolved_root = skill_dir.resolve()
+    ref_files = sorted(f for f in files_by_dir.get("references", []) if f.lower().endswith(".md"))
+
+    for rel_ref_doc in ref_files:
+        ref_path = skill_dir / rel_ref_doc
+        try:
+            ref_text = ref_path.read_text(encoding="utf-8")
+        except UnicodeDecodeError as exc:
+            errors.append(
+                f"Reference '{rel_ref_doc}' is not valid UTF-8 ({exc}). "
+                "Fix: Re-save the file using UTF-8 encoding."
+            )
+            continue
+
+        for match in sorted(set(WIN_REF_RE.findall(ref_text))):
+            errors.append(
+                f"Backslash path '{match}' in '{rel_ref_doc}' fails on POSIX systems. "
+                f"Fix: Replace with '{match.replace(chr(92), '/')}'."
+            )
+        for match in sorted(set(ABS_PATH_RE.findall(ref_text))):
+            errors.append(
+                f"Hardcoded machine path '{match}' in '{rel_ref_doc}'. "
+                "Fix: Replace with a path relative to the skill or repository root."
+            )
+
+        prose_text, ref_scan_text = _strip_fenced_and_inline_code(ref_text)
+        for raw_target in sorted(set(REF_INTERNAL_RE.findall(ref_scan_text))):
+            target = raw_target.rstrip(".,;:")
+            if target.endswith("/") or any(ch in target for ch in "<>*"):
+                continue
+            if target not in existing_files:
+                available = ", ".join(sorted(files_by_dir.get("references", []))) or "none"
+                errors.append(
+                    f"Broken reference '{target}' in '{rel_ref_doc}'. "
+                    f"Fix: Create the file or point to an existing one (available in references/: {available})."
+                )
+
+        for raw_link in sorted(set(MD_REL_LINK_RE.findall(prose_text))):
+            link = raw_link.rstrip(".,;:")
+            if link.endswith("/") or any(ch in link for ch in "<>*"):
+                continue
+            candidate = (ref_path.parent / link).resolve()
+            try:
+                candidate.relative_to(resolved_root)
+            except ValueError:
+                errors.append(
+                    f"Broken relative link '{link}' in '{rel_ref_doc}' escapes skill directory. "
+                    "Fix: Link only to existing files inside the skill package."
+                )
+                continue
+            if not candidate.exists():
+                errors.append(
+                    f"Broken relative link '{link}' in '{rel_ref_doc}'. "
+                    "Fix: Create the target file or remove/update the stale link."
+                )
+
+    return errors
 
 
 def lint_skill(skill_dir: Path) -> tuple[list[str], list[str]]:
@@ -284,6 +394,8 @@ def lint_skill(skill_dir: Path) -> tuple[list[str], list[str]]:
                 f"Broken reference '{rel_ref}' in SKILL.md. "
                 f"Fix: Create the file or point to an existing one (available in {top_dir}/: {available})."
             )
+
+    errors.extend(_check_reference_docs(skill_dir, existing_files, files_by_dir))
 
     for rel_file in sorted(existing_files):
         top_dir = rel_file.split("/", 1)[0]

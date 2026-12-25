@@ -1,55 +1,60 @@
 ---
 name: skill-authoring
-description: "Designs, audits, and refactors agent skill packages (SKILL.md plus optional references, scripts, and assets) using minimal incremental guidance, progressive disclosure, deterministic validation, and baseline evals. Use when creating a new skill, extracting a completed workflow into a reusable skill, diagnosing missed or false triggers, or pruning a bloated skill (写 skill、新建或重构 SKILL.md、把工作流沉淀为 skill). Do not use for always-on repo instructions (AGENTS.md or CLAUDE.md), one-off prompts, end-user chatbot personas, or building MCP and tool servers."
+description: "Designs, audits, and refactors agent skill packages (SKILL.md plus optional references, scripts, and assets) using minimal incremental guidance, progressive disclosure, deterministic validation, and baseline evals. 用于创建新技能包、把已跑通的工作流沉淀为可复用技能、排查漏触发或误触发、审计或重构精简臃肿的 SKILL.md（触发词：写 skill、新建或重构 SKILL.md、把工作流沉淀为 skill、skill authoring、audit skill）；勿用于仓库常驻全局规范（AGENTS.md 或 CLAUDE.md）、一次性提示词、终端聊天机器人人设或开发 MCP 与工具服务端。"
 ---
 
-# Skill Authoring
+# skill-authoring · Agent 技能包设计与审计
 
-Encode only the **incremental procedural knowledge** the model lacks—private conventions, brittle ordering, deterministic scripts, gotchas, and verification checks. Omit anything a capable model already gets right unassisted.
+只沉淀模型靠自身难以稳定做对的**增量过程知识**——私有约定、易错执行顺序、确定性脚本、真实陷阱与验证门禁；省略能力较强的模型无需提示即可做对的通用常识。
 
-## Mode Triage
+## 场景分流
 
-- **Create from trajectory (preferred):** The user just finished a task in-session. Distill only the steps requiring corrections, retries, or undocumented context.
-- **Create from scratch:** Gather only missing facts before drafting—target trigger requests, workspace conventions, single default tool/approach, high-risk side effects, and how success is verified.
-- **Audit / Refactor:** Inspect the existing package and any failure logs first; cut noise and tighten triggers before adding new rules.
+- **从刚完成的轨迹提炼**（首选）：用户刚在当前会话跑通一项任务，只提炼曾触发纠偏、重试或依赖未文档化约定的关键步骤。
+- **从零新建**：起草前仅补齐缺失前提——目标触发语料、工作区约定、单一默认做法、高风险副作用边界与验收方式。
+- **审计与重构**：先核查既有技能包与真实失败日志，先清理噪音并收紧触发边界，再决定是否增厚缺失护栏。
 
 ## Workflow
 
-1. **Verify the boundary.** Route each concern to its native home:
-   - Repeatable on-demand workflows belong in `SKILL.md`.
-   - Always-on repository conventions belong in `AGENTS.md` / `CLAUDE.md`.
-   - Dedicated read-only or single-responsibility subagent personas with minimal tool allowlists belong in plugin `agents/*.md`.
-   - Pure API capabilities belong in tools or MCP servers.
-2. **Classify invocation risk.** If executing the skill causes destructive or external side effects (production releases, database deletion, billing changes, external messaging), mark it for manual-only invocation (`disable-model-invocation: true` when supported by the target runtime) and note the confirmation step.
-3. **Ground in real failures first.** Never invent a generic SOP from memory. When creating from scratch in an accessible workspace and execution is safe and cheap, test 2–3 representative requests without the skill first and target only observed gaps. If no baseline can be run yet, mark speculative rules as `TODO: verify against real run` and keep the draft minimal.
-4. **Calibrate freedom per step.**
-   - *Low tolerance (easy to break):* Fix the exact command order or move execution into `scripts/`.
-   - *Medium tolerance (standard shape, variable inputs):* Give one default approach, default parameters, and an `assets/` template.
-   - *High tolerance (open-ended judgment):* Provide objectives, review dimensions, and clear boundaries only; do not script every move.
-5. **Assemble a flat, minimal package.** Start from `assets/skill-template.md`.
-   - Keep `SKILL.md` under 500 lines (aim for 60–200 lines for single-task skills).
-   - Create `references/`, `scripts/`, or `assets/` only when they hold real files; keep them one folder deep.
-   - Write every companion link with forward slashes (`/`) and an explicit trigger condition (e.g., "Read `references/eval-protocol.md` only when designing tests or auditing regressions"), never a bare "see `references/`".
-   - Move brittle parsing, formatting, or schema checks into zero-dependency scripts under `scripts/`. Make error output self-correcting: state what failed, the valid alternatives, and the concrete fix.
-6. **Run the subtraction pass.** Remove any line where deleting it would not plausibly cause the model to fail:
-   - Cut textbook explanations, generic library tutorials, and style platitudes.
-   - Replace menus of equivalent tools with one default plus narrow exceptions.
-   - Remove defensive clauses for hypothetical edge cases with no observed failure.
-   - Deduplicate text already covered in `AGENTS.md`, `agents/*.md`, `references/`, or `scripts/`.
-7. **Lint deterministically.** Run `python3 scripts/lint_skill.py <skill-dir>` and fix every `ERROR`; review each `WARN` and accept it only with a concrete reason.
-8. **Deliver with verification hooks.** Report created/edited files, any assumptions made, and 2–3 concise prompts (positive + near-miss negative) the user can immediately use to test routing.
+1. **核验归属边界**：把每类约束放回原生位置：
+   - 可按需加载的复用工作流放入 `SKILL.md`。
+   - 每次会话常驻的仓库规范放入 `AGENTS.md` 或 `CLAUDE.md`。
+   - 具备最小工具白名单的专职只读或单职责子代理放入插件 `agents/*.md`。
+   - 纯接口或外部系统读写能力放入工具或 MCP 服务。
+2. **划分调用风险等级**：若技能执行会触发破坏性或外部副作用（生产发版、数据销毁、账务变更、对外发消息或建公开记录），设置手动调用门禁（目标宿主支持时写入 `disable-model-invocation: true`）并明确写盘前确认步骤。
+3. **先以真实缺口为据**：严禁凭记忆编造大而全的教科书式流程。若在安全且低成本的工作区从零新建，先无技能试跑 2~3 条典型请求，只针对观察到的真实缺口编写规则；暂无法试跑时把推测条款标注为 `TODO: 待真实运行核验` 并保持首版精炼。
+4. **按步骤容错度校准自由度**：
+   - *低容错（易跑坏）*：锁死精确命令顺序，或把易错校验与解析抽入 `scripts/`。
+   - *中容错（形态稳定、入参可变）*：给出单一默认做法、默认参数与 `assets/` 模板。
+   - *高容错（开放判断）*：仅给出目标、审校维度与硬边界，避免逐句写死动作脚本。
+5. **组装扁平精简的技能包**：需要起草全新技能骨架时按需读取 `assets/skill-template.md`。
+   - 控制 `SKILL.md` 在 500 行以内（单任务技能建议 60~200 行，超过 250 行会触发警告）。
+   - 仅在实际存放文件时创建 `references/`、`scripts/` 或 `assets/`，一律保持一层目录深度。
+   - 全部伴随资源统一用正斜杠（`/`）相对路径并附明确按需触发条件（如「仅在起草触发描述时读取 `references/description-patterns.md`」），严禁只写裸链接。
+   - 把易错的格式解析、路径检查或结构校验沉淀到 `scripts/` 下的零依赖标准库脚本；报错输出须带自纠信息（失败项、合法选项与具体修复动作）。
+6. **执行减法与增量审校**：逐行检查「删掉这一行是否真的会导致模型出错」：
+   - 删去教科书式解释、通用库教程与空泛风格口号；把等价工具菜单收拢为「单一默认 + 极窄例外」。
+   - 删去无真实失败支撑的臆想边缘条款，消除与 `AGENTS.md`、`agents/*.md`、`references/` 或 `scripts/` 之间的重复双写。
+   - 确由真实日志或基线评测暴露出的高频护栏，宁可精准写清触发条件与禁令，也不为盲目压缩行数而牺牲可靠性。
+7. **确定性脚本校验**：从本技能目录拼接绝对路径直接运行校验脚本（**直接执行，勿通读脚本源码**），修复全部 `ERROR`；逐条核对 `WARN` 并确保零告警通过：
 
-## On-Demand References
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 <skill-authoring-dir>/scripts/lint_skill.py <目标技能目录>
+```
 
-- Read `references/description-patterns.md` when drafting or tightening frontmatter `description`, or when fixing under-triggering and over-triggering.
-- Read `references/eval-protocol.md` when running baseline comparisons, writing a trigger test matrix, debugging negative gain, or pruning a skill after a base-model upgrade.
+8. **交付并附验证用例**：汇报新建或修改的文件清单、默认假设，以及 2~3 条用户可立刻试跑的验证提示词（含正触发与近义负触发）。
+
+## On-Demand Resources
+
+- 读取 `references/description-patterns.md`：仅在撰写或收紧 frontmatter `description`，或排查漏触发与误触发时加载。
+- 读取 `references/eval-protocol.md`：仅在设计触发测试矩阵、开展前后基线对照、排查负收益或基础模型升级后精简规则时加载。
+- 读取 `assets/skill-template.md`：仅在从零起草全新 `SKILL.md` 骨架时加载。
+- 直接运行 `scripts/lint_skill.py`：在技能起草或修改完成后执行结构与规范检查（运行附带 `PYTHONDONTWRITEBYTECODE=1 python3`，无须读取该脚本源码）。
 
 ## Gotchas
 
-- **Do not expand thin inputs into encyclopedia docs.** Broad, self-generated skills regularly underperform no-skill baselines by crowding attention with generic advice.
-- **Split multi-purpose mega-skills.** If a draft bundles more than 3 unrelated sub-workflows or requires incompatible constraints, propose splitting it into separate skills instead of hiding sprawl inside `references/`.
-- **Avoid legacy anti-drift scaffolding.** Do not add rigid turn-counting reminders, forced verbatim checklist repetition, or artificial step locks intended for older models.
-- **Quote YAML strings containing punctuation.** Unquoted colons (`: `) inside `description` break strict YAML frontmatter loaders.
-- **Check runtime portability.** Only `name` and `description` are universally portable across major harnesses. Confirm the host runtime before relying on vendor-specific frontmatter keys.
-- **Never fix ignored rules with ALL-CAPS or exclamation marks.** If the model skips an instruction in trace logs, cut surrounding clutter, tighten the trigger condition, or enforce the rule in `scripts/`.
-- **Keep domain terms out of general cores.** When a skill serves multiple domains, isolate domain-specific probes and checklists inside `references/` with explicit semantic trigger conditions.
+- **禁止把薄需求扩写成百科全书**：过度宽泛的通识说明会稀释注意力，往往跑输无技能基线。
+- **拆分多用途巨型技能**：若草案捆绑超过 3 套无关子流程或互冲突约束，优先拆分为独立技能而非塞进 `references/`。
+- **拒绝过时的反漂移脚手架**：禁止为旧模型残留机械轮次计数、强制逐字复读清单或人为锁步提示。
+- **含冒号或中英混排必加双引号**：`description` 中未加引号的 `: ` 会破坏严格 YAML 解析；跨宿主通用仅依赖 `name` 与 `description`，厂商专有键须先确认宿主支持。
+- **规则被忽略时不靠感叹号加码**：若轨迹显示模型跳过某条规则，优先清理周边冗余文本、收紧触发条件，或下沉到 `scripts/` 机械拦截。
+- **通用核心隔离领域术语**：跨领域技能须把特定领域探针与检查表隔离在 `references/` 下，并配显式语义触发条件。

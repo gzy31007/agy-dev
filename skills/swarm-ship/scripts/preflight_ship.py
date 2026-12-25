@@ -266,9 +266,25 @@ def preflight_ship(
     mode: str = "merge",
     base: str | None = None,
     tag: str | None = None,
+    reviewed_sha: str | None = None,
+    max_files: int = 50,
 ) -> dict:
     blockers: list[dict[str, str]] = []
     warnings: list[str] = []
+
+    if max_files < 0:
+        return {
+            "status": "BLOCKED",
+            "mode": mode,
+            "blockers": [
+                {
+                    "code": "INVALID_MAX_FILES",
+                    "message": f"Invalid --max-files value '{max_files}'; must be >= 0.",
+                    "fix": "Pass a non-negative integer for --max-files (use 0 for unlimited).",
+                }
+            ],
+            "warnings": [],
+        }
 
     top = _run_git(cwd, "rev-parse", "--show-toplevel")
     if top.returncode != 0:
@@ -331,6 +347,9 @@ def preflight_ship(
     changed_files: list[str] = []
     remote_changed_files: list[str] = []
     commit_subjects: list[str] = []
+    resolved_reviewed_sha = ""
+    unreviewed_commits_after_review: list[str] = []
+    unreviewed_files_after_review: list[str] = []
     recommended_strategy = "squash"
 
     if base_branch:
@@ -514,6 +533,53 @@ def preflight_ship(
                 }
             )
 
+    if reviewed_sha:
+        rev_verify = _run_git(repo_root, "rev-parse", "--verify", "--quiet", f"{reviewed_sha}^{{commit}}")
+        if rev_verify.returncode != 0:
+            warnings.append(
+                f"Reviewed SHA '{reviewed_sha}' could not be resolved as a valid commit; verify the review baseline."
+            )
+        else:
+            resolved_reviewed_sha = rev_verify.stdout.strip()
+            anc = _run_git(repo_root, "merge-base", "--is-ancestor", resolved_reviewed_sha, "HEAD")
+            if anc.returncode != 0:
+                warnings.append(
+                    f"Reviewed SHA '{resolved_reviewed_sha[:12]}' is not an ancestor of current HEAD; verify the review baseline."
+                )
+            else:
+                unrev_log = _run_git(repo_root, "log", "--format=%s", f"{resolved_reviewed_sha}..HEAD")
+                unreviewed_commits_after_review = [ln for ln in unrev_log.stdout.splitlines() if ln.strip()]
+                unrev_count_proc = _run_git(repo_root, "rev-list", "--count", f"{resolved_reviewed_sha}..HEAD")
+                unrev_commit_count = int(unrev_count_proc.stdout.strip() or "0") if unrev_count_proc.returncode == 0 else len(unreviewed_commits_after_review)
+                unrev_diff = _run_git(repo_root, "diff", "--name-status", f"{resolved_reviewed_sha}..HEAD")
+                unreviewed_files_after_review = [ln for ln in unrev_diff.stdout.splitlines() if ln.strip()]
+                if unrev_commit_count > 0 or unreviewed_files_after_review:
+                    warnings.append(
+                        f"Detected {max(unrev_commit_count, len(unreviewed_commits_after_review))} unreviewed commit(s) after reviewed SHA "
+                        f"{resolved_reviewed_sha[:12]} touching {len(unreviewed_files_after_review)} file(s); "
+                        "consider running an incremental blind review before shipping."
+                    )
+
+    changed_files_total = len(changed_files)
+    changed_files_truncated = False
+    if max_files > 0 and changed_files_total > max_files:
+        changed_files = changed_files[:max_files]
+        changed_files_truncated = True
+        warnings.append(
+            f"Changed file list truncated to first {max_files} of {changed_files_total} file(s); "
+            "pass --max-files 0 for the full list."
+        )
+
+    remote_changed_files_total = len(remote_changed_files)
+    remote_changed_files_truncated = False
+    if max_files > 0 and remote_changed_files_total > max_files:
+        remote_changed_files = remote_changed_files[:max_files]
+        remote_changed_files_truncated = True
+        warnings.append(
+            f"Remote changed file list truncated to first {max_files} of {remote_changed_files_total} file(s); "
+            "pass --max-files 0 for the full list."
+        )
+
     remotes = [ln.strip() for ln in _run_git(repo_root, "remote").stdout.splitlines() if ln.strip()]
     if not remotes:
         warnings.append("No Git remote configured; delivery will stay local-only.")
@@ -540,8 +606,15 @@ def preflight_ship(
         "stacked_branches": stacked_branches,
         "recommended_strategy": recommended_strategy,
         "changed_files": changed_files,
+        "changed_files_total": changed_files_total,
+        "changed_files_truncated": changed_files_truncated,
         "remote_changed_files": remote_changed_files,
+        "remote_changed_files_total": remote_changed_files_total,
+        "remote_changed_files_truncated": remote_changed_files_truncated,
         "commit_subjects": commit_subjects,
+        "reviewed_sha": resolved_reviewed_sha,
+        "unreviewed_commits_after_review": unreviewed_commits_after_review,
+        "unreviewed_files_after_review": unreviewed_files_after_review,
         "version_files": _detect_version_files(repo_root),
         "tag": tag,
         "remotes": remotes,
@@ -557,9 +630,27 @@ def main() -> int:
     ap.add_argument("--mode", choices=("merge", "release", "pr"), default="merge", help="Ship mode.")
     ap.add_argument("--base", default=None, help="Explicit base branch name (defaults to auto-detect).")
     ap.add_argument("--tag", default=None, help="Target semantic version tag (required for --mode release).")
+    ap.add_argument(
+        "--reviewed-sha",
+        default=None,
+        help="Optional last blind-reviewed commit SHA; warns if unreviewed commits exist between it and HEAD.",
+    )
+    ap.add_argument(
+        "--max-files",
+        type=int,
+        default=50,
+        help="Maximum changed_files entries to emit before truncating (0 for unlimited; default 50).",
+    )
     args = ap.parse_args()
 
-    result = preflight_ship(Path(args.cwd).resolve(), mode=args.mode, base=args.base, tag=args.tag)
+    result = preflight_ship(
+        Path(args.cwd).resolve(),
+        mode=args.mode,
+        base=args.base,
+        tag=args.tag,
+        reviewed_sha=args.reviewed_sha,
+        max_files=args.max_files,
+    )
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result["status"] == "READY" else 2
 

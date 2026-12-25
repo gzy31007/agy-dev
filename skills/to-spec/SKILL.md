@@ -1,6 +1,6 @@
 ---
 name: to-spec
-description: "Synthesizes settled session plans (/agy-dev:grilling, /plan, or prior analysis conclusions) and applicable constraints into a single task brief or execution contract file in AGY session artifacts. 用于规划或需求收敛后、运行 /compact 或交付 /agy-dev:swarm-run 之前固化单份交接契约；勿用于需求追问、具体执行落盘或直接修改目标文件。"
+description: "Synthesizes settled session plans (/agy-dev:grilling, /plan, or prior analysis conclusions) and applicable constraints into a single task brief or execution contract file in AGY session artifacts. 用于规划或需求收敛后、运行 /compact 或交付 /agy-dev:swarm-run 之前固化单份交接契约；勿用于需求追问、具体执行落盘、直接修改目标文件或无需 /compact 的短小直改任务。"
 ---
 
 # to-spec · 规划转单份任务契约
@@ -10,11 +10,11 @@ description: "Synthesizes settled session plans (/agy-dev:grilling, /plan, or pr
 ## Workflow
 
 1. **零追问收敛输入**：从当前会话直接提取目标、受众、任务边界、用户确认的豁免项与预期产出，全程对目标项目或用户工作目录保持零写入；确有阻断级缺口仅在末尾单列 `待确认项`。
-2. **按任务本质判定领域透镜**：依据用户实际目标判断任务类型（禁止以 `.git` 目录存在与否作为判断依据）。
+2. **按任务本质判定领域透镜**：依据用户实际目标判断任务类型（严禁以 `.git` 目录存在与否作为判断依据）。
    - **学习、调研与通用办公任务**（报告、方案、笔记、综述、整理等）：直接留在本通用核心执行，仅浓缩目标与受众、输入资料清单、约定产出结构与落盘路径、用户豁免项、独立审校标准与待确认项。
    - **软件研发任务**（修改代码、架构、接口、配置、测试或仓内工程规范）：先读 `references/engineering-probe.md`，再执行仓库规范探测、路径与受影响测试核验及工程契约补全。
    - **混合任务**（同时涉及代码改动与正式文档产出）：在契约第 1 节显式拆分两条子目标与各自的交付路径，便于下游分别调度。
-3. **核验输入与产出路径**：写入第 4 节前只读确认用户提及的输入资料路径确实存在，避免凭记忆猜测文件名；计划新产出的文件显式标注 `[新建]`，并标明最终交付绝对路径。
+3. **核验输入与产出路径**：写入第 4 节前只读确认用户提及的输入资料路径确实存在，避免凭记忆猜测文件名；同会话已有上游 `grilling` 或只读侦察已核验的事实直接复用，仅对新增路径做增量核验。计划新产出的文件显式标注 `[新建]`，并标明最终交付绝对路径。
 4. **写入会话产物目录**：将契约写入 `<appData>/brain/<conversation-id>/spec.md`（若同会话已有其他主题产物，则改写 `<slug>-spec.md` 防覆盖）。正文中将已锁定约束与用户豁免项显式分离：锁定条款具备阻断效力，未锁定的纯主观偏好归为非阻塞建议。
 
 ```markdown
@@ -32,17 +32,14 @@ description: "Synthesizes settled session plans (/agy-dev:grilling, /plan, or pr
    - 第 4 节列清只读输入资料清单与预期产出文件、约定章节或结构及目标落盘路径。
    - 第 5 节写明独立审校核对维度与完成判据；涉及多视角并行审校时列出分工维度，简单单件任务缺省保持精简。
    - 第 6 节仅记录尚待查证的客观事实与双方接受的开放风险。
-5. **输出交接路径**：写入后在回复末尾单行打印 `Spec: <absolute-path>`，提示用户若随后执行 `/compact`，请在摘要中保留该绝对路径供 `/agy-dev:swarm-run` 直接读取。
+5. **输出交接路径**：写入后在回复末尾单行打印 `Spec: <absolute-path>`，提示用户若随后执行 `/compact`，请在摘要中保留该绝对路径，并在压缩完成后的下一条消息单独发送 `/agy-dev:swarm-run`。
 
 ## On-Demand References
 
-- 读取 `references/engineering-probe.md`：当任务涉及代码、架构、接口、配置、测试或仓内工程规范改动时加载，补齐仓库规范自动探测表、盘面路径与受影响测试核验、跨模块接口契约摘要、多视角审查维度与可选 GitHub Issue 留档流程。
+- 读取 `references/engineering-probe.md`：当任务涉及代码、架构、接口、配置、测试或仓内工程规范改动时加载，补齐仓库规范自动探测表、盘面路径与守卫测试核验、关键文件与接口简表、多波次导出摘要与可选 GitHub Issue 留档流程。
 
 ## Gotchas
 
-- **短小任务可直达执行**：目标清晰、内容简短且无需 `/compact` 的任务可直接调用 `/agy-dev:swarm-run`，无需多走一次本技能。
-- **不凭 `.git` 判断场景**：位于 Git 目录内的论文、笔记、调研或表格整理同样走通用核心，零加载工程探测表。
-- **保持目标目录洁净**：临时 `spec.md` 一律写入会话产物目录，严禁混入用户正式工作目录或交付目录。
-- **区分锁定与豁免**：上游追问或体检清单中，仅用户确认保留的必改项写入第 3 节或第 5 节阻断条款，被划掉的豁免项保留在第 2 节供下游跳过。
-- **先核验再落表**：所有输入资料与既有路径先通过只读查找确认存在再写入第 4 节，新增产出显式标注 `[新建]`。
-- **零擅自改写**：本技能只输出单份交接契约，严禁顺手修改用户资料、草稿或目标文件。
+- **短小任务可直达执行**：目标清晰、改动极小且无需 `/compact` 的任务直接走 `/agy-dev:swarm-run`，省略本技能。
+- **隔离产物与工作区**：临时 `spec.md` 一律写入会话产物目录，严禁混入目标仓库或用户交付目录，且零顺手修改目标文件。
+- **严格区分锁定与豁免**：上游追问或体检清单中，仅用户确认保留的必改项写入第 3 节或第 5 节阻断条款，被划掉的豁免项留在第 2 节供下游跳过。
