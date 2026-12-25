@@ -386,6 +386,79 @@ class PreflightShipTests(unittest.TestCase):
                 tag_data["warnings"],
             )
 
+    def test_detects_stacked_branches_and_avoids_false_positives(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "repo"
+            wt_old = root / "wt-old"
+            repo.mkdir()
+            self._init_repo_on_main(repo)
+
+            # Branch at base commit with no new commits (must not be reported).
+            subprocess.run(["git", "branch", "feat/at-base"], cwd=str(repo), check=True, capture_output=True)
+
+            # Branch already merged into main (must not be reported).
+            subprocess.run(["git", "checkout", "-b", "feat/merged"], cwd=str(repo), check=True, capture_output=True)
+            (repo / "merged.txt").write_text("merged\n", encoding="utf-8")
+            self._commit_all(repo, "feat: merged work")
+            subprocess.run(["git", "checkout", "main"], cwd=str(repo), check=True, capture_output=True)
+            subprocess.run(["git", "merge", "--ff-only", "feat/merged"], cwd=str(repo), check=True, capture_output=True)
+
+            # Unrelated unmerged branch not reachable from HEAD (must not be reported).
+            subprocess.run(["git", "checkout", "-b", "feat/unrelated"], cwd=str(repo), check=True, capture_output=True)
+            (repo / "unrelated.txt").write_text("unrelated\n", encoding="utf-8")
+            self._commit_all(repo, "feat: unrelated work")
+
+            # Stacked branch chain: main -> feat/old-a (checked out in sibling worktree) -> feat/old-b -> feat/new.
+            subprocess.run(["git", "checkout", "main"], cwd=str(repo), check=True, capture_output=True)
+            subprocess.run(
+                ["git", "worktree", "add", "-b", "feat/old-a", str(wt_old)],
+                cwd=str(repo),
+                check=True,
+                capture_output=True,
+            )
+            (wt_old / "old_a.txt").write_text("a\n", encoding="utf-8")
+            self._commit_all(wt_old, "feat: old a")
+
+            subprocess.run(["git", "checkout", "-b", "feat/old-b", "feat/old-a"], cwd=str(repo), check=True, capture_output=True)
+            (repo / "old_b.txt").write_text("b\n", encoding="utf-8")
+            self._commit_all(repo, "feat: old b")
+
+            subprocess.run(["git", "checkout", "-b", "feat/new", "feat/old-b"], cwd=str(repo), check=True, capture_output=True)
+            (repo / "new.txt").write_text("new\n", encoding="utf-8")
+            self._commit_all(repo, "feat: new")
+
+            for mode, extra in (("merge", ()), ("release", ("--tag", "v0.4.0")), ("pr", ())):
+                proc = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--mode", mode, *extra)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                data = json.loads(proc.stdout)
+                self.assertEqual(data["status"], "READY")
+                self.assertEqual(data["stacked_branches"], ["feat/old-a", "feat/old-b"])
+                self.assertTrue(
+                    any("feat/old-a" in w and "feat/old-b" in w for w in data["warnings"]),
+                    data["warnings"],
+                )
+                self.assertFalse(any(b.startswith("+") for b in data["stacked_branches"]))
+
+            # Clean feature branch directly from main has no stacked branches.
+            subprocess.run(["git", "checkout", "-b", "feat/clean", "main"], cwd=str(repo), check=True, capture_output=True)
+            (repo / "clean.txt").write_text("clean\n", encoding="utf-8")
+            self._commit_all(repo, "feat: clean")
+            proc_clean = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--mode", "merge")
+            self.assertEqual(proc_clean.returncode, 0, proc_clean.stdout + proc_clean.stderr)
+            clean_data = json.loads(proc_clean.stdout)
+            self.assertEqual(clean_data["stacked_branches"], [])
+            self.assertFalse(any("unmerged local feature branch" in w for w in clean_data["warnings"]))
+
+            # Release directly on main reports empty stacked_branches.
+            subprocess.run(["git", "checkout", "main"], cwd=str(repo), check=True, capture_output=True)
+            proc_main_rel = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--mode", "release", "--tag", "v0.4.0")
+            self.assertEqual(proc_main_rel.returncode, 0, proc_main_rel.stdout + proc_main_rel.stderr)
+            main_rel_data = json.loads(proc_main_rel.stdout)
+            self.assertEqual(main_rel_data["status"], "READY")
+            self.assertEqual(main_rel_data["stacked_branches"], [])
+            self.assertFalse(any("unmerged local feature branch" in w for w in main_rel_data["warnings"]))
+
 
 if __name__ == "__main__":
     unittest.main()

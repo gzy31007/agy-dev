@@ -219,6 +219,27 @@ def _find_base_branch_worktree(repo_root: Path, base_branch: str) -> str:
     return _match(current_wt, current_branch_ref)
 
 
+def _detect_stacked_branches(repo_root: Path, base_branch: str, current_branch: str) -> list[str]:
+    proc = _run_git(
+        repo_root,
+        "branch",
+        "--format=%(refname:short)",
+        "--merged",
+        "HEAD",
+        "--no-merged",
+        base_branch,
+    )
+    if proc.returncode != 0:
+        return []
+    excluded = {base_branch, current_branch}
+    branches = [
+        line.strip()
+        for line in proc.stdout.splitlines()
+        if line.strip() and line.strip() not in excluded
+    ]
+    return sorted(set(branches))
+
+
 def _scan_added_diff_secrets(repo_root: Path, base_ref: str) -> list[str]:
     proc = _run_git(repo_root, "diff", "--unified=0", f"{base_ref}..HEAD")
     if proc.returncode != 0:
@@ -306,6 +327,7 @@ def preflight_ship(
     commits_behind = 0
     local_base_ahead = 0
     remote_commits_ahead = 0
+    stacked_branches: list[str] = []
     changed_files: list[str] = []
     remote_changed_files: list[str] = []
     commit_subjects: list[str] = []
@@ -403,6 +425,13 @@ def preflight_ship(
                     }
                 )
             recommended_strategy = "ff-only" if commits_ahead == 1 else "squash"
+            stacked_branches = _detect_stacked_branches(repo_root, base_branch, current_branch)
+            if stacked_branches:
+                joined = ", ".join(stacked_branches)
+                warnings.append(
+                    f"Branch '{current_branch}' includes unmerged local feature branch(es) not yet in '{base_branch}': "
+                    f"{joined}; shipping '{current_branch}' will also bundle their commits."
+                )
             diff_names = _run_git(repo_root, "diff", "--name-status", f"{base_branch}..HEAD")
             changed_files = [ln for ln in diff_names.stdout.splitlines() if ln.strip()]
             log_proc = _run_git(repo_root, "log", "--format=%s", f"{base_branch}..HEAD")
@@ -508,6 +537,7 @@ def preflight_ship(
         "commits_behind": commits_behind,
         "local_base_ahead": local_base_ahead,
         "remote_commits_ahead": remote_commits_ahead,
+        "stacked_branches": stacked_branches,
         "recommended_strategy": recommended_strategy,
         "changed_files": changed_files,
         "remote_changed_files": remote_changed_files,
