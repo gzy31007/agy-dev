@@ -214,6 +214,73 @@ def _extract_child_ids_from_entry(obj: dict) -> set[str]:
     return found
 
 
+def _compact_path(raw_path: str, max_len: int = 72) -> str:
+    """Keep a readable short file path without bloating digest size."""
+    clean = raw_path.strip().replace("\\", "/")
+    if len(clean) <= max_len:
+        return clean
+    parts = [p for p in clean.split("/") if p]
+    if len(parts) >= 3:
+        tail = ".../" + "/".join(parts[-3:])
+        if len(tail) <= max_len:
+            return tail
+    return "..." + clean[-(max_len - 3):]
+
+
+def _extract_arg_items(
+    raw_val: object,
+    keys: tuple[str, ...],
+    *,
+    is_path: bool = False,
+    max_items: int = 4,
+    max_chars: int = 120,
+) -> str:
+    """Extract compact item labels from a JSON array tool arg (with truncated-JSON fallback)."""
+    items: list[str] = []
+    parsed: object | None = None
+    if isinstance(raw_val, list):
+        parsed = raw_val
+    elif isinstance(raw_val, str) and raw_val.strip():
+        try:
+            parsed = json.loads(raw_val.strip())
+        except json.JSONDecodeError:
+            parsed = None
+
+    if isinstance(parsed, list):
+        for entry in parsed:
+            if not isinstance(entry, dict):
+                continue
+            for key in keys:
+                v = entry.get(key)
+                if isinstance(v, str) and v.strip():
+                    items.append(_sanitize_text(v.strip()))
+                    break
+    elif isinstance(raw_val, str) and raw_val.strip():
+        key_pat = "|".join(re.escape(k) for k in keys)
+        for m in re.finditer(rf'"(?:{key_pat})"\s*:\s*"((?:[^"\\]|\\.)*)"', raw_val):
+            try:
+                val = json.loads(f'"{m.group(1)}"')
+            except json.JSONDecodeError:
+                val = m.group(1)
+            if isinstance(val, str) and val.strip():
+                items.append(_sanitize_text(val.strip()))
+
+    dedup: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        one = " ".join(item.split())
+        fmt = _compact_path(one, 44) if is_path else one[:44]
+        if fmt and fmt not in seen:
+            seen.add(fmt)
+            dedup.append(fmt)
+    if not dedup:
+        return ""
+    shown = dedup[:max_items]
+    suffix = f" (+{len(dedup) - max_items})" if len(dedup) > max_items else ""
+    joined = ", ".join(shown) + suffix
+    return joined[:max_chars]
+
+
 def _summarize_tool_calls(tool_calls: list) -> tuple[list[str], list[str]]:
     """Return (tool_tags, agent_messages) without bulky tool arguments."""
     tags: list[str] = []
@@ -227,6 +294,41 @@ def _summarize_tool_calls(tool_calls: list) -> tuple[list[str], list[str]]:
             cmd = _decode_tool_text(args.get("CommandLine") or args.get("command") or "")
             cmd_one_line = " ".join(cmd.split())
             tags.append(f"{name}({cmd_one_line[:120]})" if cmd_one_line else name)
+        elif name == "read_file":
+            path = _decode_tool_text(args.get("Path") or args.get("path") or "")
+            start = _decode_tool_text(args.get("StartLine") or args.get("start_line") or "").strip()
+            end = _decode_tool_text(args.get("EndLine") or args.get("end_line") or "").strip()
+            if path:
+                loc = _compact_path(path)
+                if start or end:
+                    loc = f"{loc}:{start or ''}-{end or ''}"
+                tags.append(f"{name}({loc})")
+            else:
+                tags.append(name)
+        elif name in ("edit_file", "write_file"):
+            path = _decode_tool_text(args.get("Path") or args.get("path") or "")
+            tags.append(f"{name}({_compact_path(path)})" if path else name)
+        elif name == "mcp_agy-fast_fast_apply_edits":
+            detail = _extract_arg_items(args.get("edits"), ("path",), is_path=True)
+            if not detail:
+                detail = " ".join(_decode_tool_text(args.get("toolSummary") or "").split())[:100]
+            tags.append(f"{name}({detail})" if detail else name)
+        elif name == "mcp_agy-fast_fast_run_checks":
+            detail = _extract_arg_items(args.get("commands"), ("name", "command"), is_path=False, max_items=6)
+            if not detail:
+                detail = " ".join(_decode_tool_text(args.get("toolSummary") or "").split())[:100]
+            tags.append(f"{name}({detail})" if detail else name)
+        elif name == "mcp_agy-fast_fast_batch_search":
+            detail = " ".join(_decode_tool_text(args.get("toolSummary") or "").split())[:100]
+            if not detail:
+                detail = _extract_arg_items(args.get("queries"), ("pattern",), is_path=False)
+            tags.append(f"{name}({detail})" if detail else name)
+        elif name == "run_workflow":
+            desc = " ".join(_decode_tool_text(args.get("Description") or "").split())
+            if not desc:
+                sp = _decode_tool_text(args.get("ScriptPath") or "")
+                desc = _compact_path(sp) if sp else ""
+            tags.append(f"{name}({desc[:100]})" if desc else name)
         elif name == "swarm":
             action = _decode_tool_text(args.get("action") or "")
             wname = _decode_tool_text(args.get("name") or "")

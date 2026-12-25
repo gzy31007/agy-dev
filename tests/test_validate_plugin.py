@@ -220,13 +220,14 @@ class ValidatePluginUnitTests(unittest.TestCase):
         self.assertIn("route-swarm-run-eng", proc_list.stdout)
         self.assertIn("route-swarm-run-knowledge", proc_list.stdout)
 
-        proc_dry = _run_py(EVAL_RUNNER_SCRIPT, "--dry-run")
+        proc_dry = _run_py(EVAL_RUNNER_SCRIPT, "--dry-run", "--strict-lenses")
         self.assertEqual(proc_dry.returncode, 0, proc_dry.stdout + proc_dry.stderr)
         data = json.loads(proc_dry.stdout)
         self.assertEqual(data["status"], "PASSED")
         self.assertEqual(data["model_calls"], 0)
         self.assertGreaterEqual(data["total_cases"], 8)
         self.assertEqual(data["errors"], [])
+        self.assertEqual(data["warnings"], [])
 
         proc_manual = _run_py(EVAL_RUNNER_SCRIPT)
         self.assertEqual(proc_manual.returncode, 2)
@@ -264,6 +265,27 @@ class ValidatePluginUnitTests(unittest.TestCase):
             self.assertGreater(partial_data["passed"], 0)
             self.assertLess(partial_data["passed"], partial_data["total_cases"])
             self.assertTrue(partial_data.get("fix"))
+
+    def test_eval_runner_strict_lenses_flags_uncovered_reference(self) -> None:
+        if str(SCRIPTS_DIR) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS_DIR))
+        import eval_runner  # noqa: E402
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "skills" / "grilling" / "references").mkdir(parents=True)
+            (root / "skills" / "grilling" / "SKILL.md").write_text("# grilling\n", encoding="utf-8")
+            (root / "skills" / "grilling" / "references" / "engineering-lenses.md").write_text("# lens\n", encoding="utf-8")
+            (root / "skills" / "grilling" / "references" / "new-uncovered-lens.md").write_text("# new\n", encoding="utf-8")
+            (root / "agents").mkdir()
+            (root / "agents" / "agy-scout.md").write_text("# agy-scout\n", encoding="utf-8")
+
+            cases = [c for c in eval_runner.EVAL_CASES if c["id"] == "route-grill-eng"]
+            errs, _ = eval_runner.validate_cases(root, cases, strict_lenses=True)
+            self.assertTrue(any("new-uncovered-lens.md" in e for e in errs), errs)
+
+            errs_non_strict, _ = eval_runner.validate_cases(root, cases, strict_lenses=False)
+            self.assertEqual(errs_non_strict, [])
 
     def test_readme_missing_agent_and_lint_skill_mismatch_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as td:

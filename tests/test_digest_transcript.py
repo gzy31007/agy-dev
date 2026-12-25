@@ -215,6 +215,7 @@ class DigestTranscriptTests(unittest.TestCase):
             self.assertEqual(main_meta["digest_bytes"], len(main_md.encode("utf-8")))
             self.assertIn("No, do not use regexes; try structural digest.", main_md)
             self.assertIn("Checking files and running tests.", main_md)
+            self.assertIn("read_file(/repo/a.py)", main_md)
             self.assertIn("run_command(python3 -m unittest)", main_md)
             self.assertIn("Please review fixes.", main_md)
             self.assertIn("Round 1 REJECT: P1-1 missing check", main_md)
@@ -333,6 +334,57 @@ class DigestTranscriptTests(unittest.TestCase):
             nf_data = json.loads(not_found.stdout)
             self.assertTrue(nf_data.get("error"))
             self.assertTrue(nf_data.get("fix"))
+
+    def test_tool_call_argument_summaries_for_read_edit_checks_and_workflow(self) -> None:
+        conv_id = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+        truncated_edits = '[{"path":"skills/grilling/SKILL.md","hunks":[{"target":"HUGE_BODY_DROP'
+        checks_json = json.dumps([
+            {"name": "validate_plugin", "command": "python3 scripts/validate_plugin.py"},
+            {"name": "eval_strict", "command": "python3 scripts/eval_runner.py --dry-run --strict-lenses"},
+        ])
+        with tempfile.TemporaryDirectory() as td:
+            brain = Path(td) / "brain"
+            out_dir = Path(td) / "out"
+            _write_transcript(brain, conv_id, [
+                {
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "content": "Inspecting and updating files.",
+                    "tool_calls": [
+                        {"name": "read_file", "args": {"Path": '"/repo/skills/grilling/SKILL.md"', "StartLine": "10", "EndLine": "60"}},
+                        {"name": "read_file", "args": {"Path": '"/tmp/ui-shot.png"'}},
+                        {"name": "edit_file", "args": {"Path": '"/repo/agents/agy-code-reviewer.md"', "Replacement": '"BULKY_REPLACE_DROP"'}},
+                        {"name": "write_file", "args": {"Path": '"/repo/notes.md"', "Content": '"BULKY_WRITE_DROP"'}},
+                        {"name": "mcp_agy-fast_fast_apply_edits", "args": {"edits": truncated_edits, "toolSummary": '"Batch edit"'}},
+                        {"name": "mcp_agy-fast_fast_run_checks", "args": {"commands": checks_json}},
+                        {"name": "mcp_agy-fast_fast_batch_search", "args": {"toolSummary": '"Search lenses"', "queries": '[{"pattern":"grilling"}]'}},
+                        {"name": "run_workflow", "args": {"Description": '"Parallel retro audit"', "Script": '"SECRET_SCRIPT_BODY"'}},
+                    ],
+                },
+            ])
+            proc = _run_py(
+                DIGEST_SCRIPT,
+                "--conversation-id",
+                conv_id,
+                "--brain-root",
+                str(brain),
+                "--output-dir",
+                str(out_dir),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            main_md = Path(data["files"][0]["path"]).read_text(encoding="utf-8")
+
+            self.assertIn("read_file(/repo/skills/grilling/SKILL.md:10-60)", main_md)
+            self.assertIn("read_file(/tmp/ui-shot.png)", main_md)
+            self.assertIn("edit_file(/repo/agents/agy-code-reviewer.md)", main_md)
+            self.assertIn("write_file(/repo/notes.md)", main_md)
+            self.assertIn("mcp_agy-fast_fast_apply_edits(skills/grilling/SKILL.md)", main_md)
+            self.assertIn("mcp_agy-fast_fast_run_checks(validate_plugin, eval_strict)", main_md)
+            self.assertIn("mcp_agy-fast_fast_batch_search(Search lenses)", main_md)
+            self.assertIn("run_workflow(Parallel retro audit)", main_md)
+            for secret in ("BULKY_REPLACE_DROP", "BULKY_WRITE_DROP", "HUGE_BODY_DROP", "SECRET_SCRIPT_BODY"):
+                self.assertNotIn(secret, main_md)
 
     def test_zero_legacy_extract_friction_refs(self) -> None:
         legacy_name = "extract_" + "friction.py"

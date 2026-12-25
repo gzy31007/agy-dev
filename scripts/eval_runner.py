@@ -181,13 +181,26 @@ REQUIRED_CASE_KEYS = (
 )
 VALID_MODES = {"engineering", "knowledge", "hybrid", "meta"}
 VALID_BUCKETS = {"direct_positive", "indirect_positive", "near_miss_negative", "boundary"}
+# Pure internal sub-checklists or pattern guides intentionally excluded from top-level lens routing cases.
+NON_ROUTING_REFERENCES: frozenset[str] = frozenset({
+    "skills/grilling/references/grill-modes.md",
+    "skills/skill-authoring/references/description-patterns.md",
+    "skills/swarm-run/references/fault-checklist.md",
+    "skills/swarm-run/references/swarm-collaboration.md",
+})
 
 
-def validate_cases(root: Path, cases: list[dict[str, Any]], strict_lenses: bool = False) -> tuple[list[str], list[str]]:
+def validate_cases(
+    root: Path,
+    cases: list[dict[str, Any]],
+    strict_lenses: bool = False,
+    check_uncovered_references: bool = True,
+) -> tuple[list[str], list[str]]:
     """Validate eval case schema and check target skills/agents (and lenses) exist under root."""
     errors: list[str] = []
     warnings: list[str] = []
     seen_ids: set[str] = set()
+    covered_lenses: set[str] = set()
 
     for idx, case in enumerate(cases, 1):
         cid = str(case.get("id") or f"case-{idx}")
@@ -226,13 +239,26 @@ def validate_cases(root: Path, cases: list[dict[str, Any]], strict_lenses: bool 
 
         expected_lens = case.get("expected_lens")
         if expected_lens:
-            lens_path = root / str(expected_lens)
+            norm_lens = str(expected_lens).replace("\\", "/")
+            covered_lenses.add(norm_lens)
+            lens_path = root / norm_lens
             if not lens_path.is_file():
                 msg = f"{cid}: expected lens missing '{expected_lens}'"
                 if strict_lenses:
                     errors.append(msg)
                 else:
                     warnings.append(msg)
+
+    if strict_lenses and check_uncovered_references:
+        skills_dir = root / "skills"
+        if skills_dir.is_dir():
+            for ref_path in sorted(skills_dir.glob("*/references/*.md")):
+                rel = ref_path.relative_to(root).as_posix()
+                if rel not in covered_lenses and rel not in NON_ROUTING_REFERENCES:
+                    errors.append(
+                        f"uncovered_reference: '{rel}' has no eval case in EVAL_CASES "
+                        "(add a routing case or register in NON_ROUTING_REFERENCES)"
+                    )
 
     return errors, warnings
 
@@ -271,7 +297,12 @@ def main() -> int:
 
     if args.dry_run:
         root = Path(args.root).resolve()
-        errors, warnings = validate_cases(root, selected, strict_lenses=args.strict_lenses)
+        errors, warnings = validate_cases(
+            root,
+            selected,
+            strict_lenses=args.strict_lenses,
+            check_uncovered_references=not bool(args.case.strip()),
+        )
         failed_case_ids = {err.split(":", 1)[0] for err in errors}
         passed_count = sum(
             1

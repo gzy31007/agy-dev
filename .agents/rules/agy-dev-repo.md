@@ -34,6 +34,6 @@ agy plugin validate --strict --json .
 agy plugin install .
 ```
 
-- 按需离线核验双模评测清单时可附跑 `PYTHONDONTWRITEBYTECODE=1 python3 scripts/eval_runner.py --dry-run`。
+- 按需离线核验双模评测清单与透镜覆盖时可附跑 `PYTHONDONTWRITEBYTECODE=1 python3 scripts/eval_runner.py --dry-run --strict-lenses`。
 - 在本仓库完成交付合入（如 `/agy-dev:swarm-ship` 合入主分支）后，默认直接执行 `agy plugin install .` 覆盖重装本机插件，无需逐次询问确认。
 - 向远端仓库执行 `git push` 前须先获用户明确确认。

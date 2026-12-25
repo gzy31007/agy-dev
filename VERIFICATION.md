@@ -15,6 +15,7 @@
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/validate_plugin.py
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/eval_runner.py --dry-run --strict-lenses
 agy plugin validate --strict --json .
 ```
 
@@ -27,7 +28,7 @@ agy plugin validate --strict --json .
 | 形态 | 核心验证路径（完整相对路径命令） | 预期结果与必留证据 |
 | --- | --- | --- |
 | 插件、角色包与单技能校验（正向） | 运行 `PYTHONDONTWRITEBYTECODE=1 python3 scripts/validate_plugin.py`、`agy plugin validate --strict --json .` 与 `PYTHONDONTWRITEBYTECODE=1 python3 scripts/lint_skill.py skills/swarm-run` | 退出码均为 0、`PASSED`、`0 error(s), 0 warning(s)`，且 `components.rules == 0`、`components.skills == 8`、`components.agents == 4` |
-| 只读探测、离线评测与脚本帮助（正向） | 运行 `PYTHONDONTWRITEBYTECODE=1 python3 skills/create-verification/scripts/verify_sop.py probe --cwd .`、`PYTHONDONTWRITEBYTECODE=1 python3 skills/create-verification/scripts/verify_sop.py check --file VERIFICATION.md`、`PYTHONDONTWRITEBYTECODE=1 python3 skills/swarm-retro/scripts/digest_transcript.py --help` 与 `PYTHONDONTWRITEBYTECODE=1 python3 scripts/eval_runner.py --dry-run` | 退出码均为 0；探测返回 `READY`、校验返回 `PASSED` 且 `issues` 为空、帮助信息正常输出、离线评测 `model_calls == 0` 且 `errors`/`warnings` 均为空 |
+| 只读探测、离线评测与脚本帮助（正向） | 运行 `PYTHONDONTWRITEBYTECODE=1 python3 skills/create-verification/scripts/verify_sop.py probe --cwd .`、`PYTHONDONTWRITEBYTECODE=1 python3 skills/create-verification/scripts/verify_sop.py check --file VERIFICATION.md`、`PYTHONDONTWRITEBYTECODE=1 python3 skills/swarm-retro/scripts/digest_transcript.py --help` 与 `PYTHONDONTWRITEBYTECODE=1 python3 scripts/eval_runner.py --dry-run --strict-lenses` | 退出码均为 0；探测返回 `READY`、校验返回 `PASSED` 且 `issues` 为空、帮助信息正常输出、离线评测 `model_calls == 0` 且 `errors`/`warnings` 均为空 |
 | 门禁与异常拦截（反向拦截） | 前置条件：切至 `main` 分支运行 `PYTHONDONTWRITEBYTECODE=1 python3 skills/swarm-ship/scripts/preflight_ship.py --cwd .`；任意分支运行 `PYTHONDONTWRITEBYTECODE=1 python3 skills/create-verification/scripts/verify_sop.py probe --cwd ./__nonexistent_probe_dir__` | 预期拦截并返回非零退出码 `2`：前者输出 `BLOCKED` 与 `ON_BASE_BRANCH`（附 `fix`），后者输出 `INVALID_CWD`（附 `fix`） |
 | 本地安装冒烟（可选，覆盖本机插件） | 前置条件：本机具备 `agy` 环境且允许覆盖当前已装插件；执行 `agy plugin install .` | 退出码为 0 且宿主斜杠命令与内置角色包正常加载 |
 
