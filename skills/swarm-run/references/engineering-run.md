@@ -30,7 +30,7 @@ for item in notes: log(item)
 
 1. **主会话直改与验证**：直接完成编码与真实运行验证，在汇报中说明跳过多编码工位的原因。主控直改、验收后单点微调与追增改动统一遵循「定向先于全量」：已知局部或单条用例失败时，修改后先单独重跑失败用例直至转绿，全部转绿后再跑全量回归。
 2. **锁定派审基线**：有 Git 仓库时先在 `feat/<主题>` 提交一次本地变更并记录 `HEAD` SHA（无 Git 目录记录目标文件校验指纹）；若契约或 `/agy-dev:grilling` 摘要含已确认的候选 `docs/adr/NNN-*.md` 或 `GLOSSARY.md` 更新，在此次提交一并落盘。纯文案或一两行拼写微调豁免独立审查。
-3. **派发独立盲审**：默认调用 1 名干净、具备命令执行权限的 `agy-code-reviewer`（`[read_file, run_command, manage_task]`，严禁写盘，跳过无壳沙盒代理），传入目标范围、锁定规范、项目 `VERIFICATION.md`、用户豁免项及只读约束；涉及后端、状态机、API、持久化或 Web/3D 界面时传入 `references/fault-checklist.md` 绝对路径并要求先读再审。若改动横跨多高风险维度，可按第 4 节范式并行盲审。
+3. **派发独立盲审**：默认调用 1 名干净、具备命令执行权限的 `agy-code-reviewer`（`[read_file, run_command, manage_task]`，严禁写盘，跳过无壳沙盒代理），传入起止版本 SHA、改动文件清单、锁定规范、项目 `VERIFICATION.md`、用户豁免项及只读约束，要求先看 `git diff --stat` 再按路径分段查看或直读改动文件（严禁在派审指令中要求一次性展开全量 `git diff`）；涉及后端、状态机、API、持久化或 Web/3D 界面时传入 `references/fault-checklist.md` 绝对路径并要求先读再审。若改动横跨多高风险维度，可按第 4 节范式并行盲审。
 4. **审后零篡改核验**：核验 `git status --porcelain` 为空且 `git rev-parse HEAD` 等于派审前 SHA（无 Git 目录复核文件指纹一致）。
 
 ## 3. 路线 B：多模块可并行切片（原生 `/swarm`）
@@ -61,7 +61,7 @@ for item in notes: log(item)
 
 ```python
 angles = [
-    "契约与测试视角：核验 diff、验收命令、VERIFICATION.md 核心路径与断言强度。",
+    "契约与测试视角：先看 git diff --stat 再按路径分段核验改动、验收命令、VERIFICATION.md 核心路径与断言强度。",
     "安全与状态边界视角：先读 references/fault-checklist.md 核查鉴权、入参校验、并发状态与异常回滚。",
 ]
 
