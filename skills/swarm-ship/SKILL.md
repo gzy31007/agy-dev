@@ -48,3 +48,4 @@ PYTHONDONTWRITEBYTECODE=1 python3 <swarm-ship-dir>/scripts/preflight_ship.py --c
 - **审后追增与告警必拦停**：传入 `--reviewed-sha` 检出未审提交，或存在 `local_base_ahead` / `stacked_branches` 告警时，严禁套用免确认豁免，须提示补跑增量盲审或由用户显式拍板。
 - **远端推送与发版标签守边界**：未显式授权推送远端时默认停在本地；打 `vX.Y.Z` 单向门标签前须核对版本号文件全部同步且测试全绿。
 - **跨会话发版零翻日志**：新会话或压缩后执行交付仅读 `spec.md` 与 Git 预检结果，严禁翻读原始 `transcript.jsonl`。
+- **同会话重装后直读磁盘最新版**：在同一会话内更新或重装本地插件后，后续斜杠调用可能仍注入会话启动时缓存的改前技能正文；须先直接读取磁盘最新版 `SKILL.md` 或新开会话后再执行。

@@ -11,8 +11,28 @@ from pathlib import Path
 
 EXACT_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
 SENDER_RE = re.compile(
-    r"\[Message\][^\n]*?\bsender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b",
+    r"\[Message\][^\n]*?\bsender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?![0-9a-f-/])",
     re.I,
+)
+WORKFLOW_TASK_HEADER_RE = re.compile(
+    r"^\s*(?:<SYSTEM_MESSAGE>\s*)?\[Message\][^\n]*?\bsender=[^\s/]+/task-\d+\b[^\n]*?\bcontent="
+    r'Task id "[^\n"]+" finished with result:\s*',
+    re.I,
+)
+TRUNCATION_PREVIEW_HEAD_RE = re.compile(
+    r"^The tool's output was truncated[^\n]*\n+(?:Here is a preview[^\n]*:\n+)?",
+    re.I,
+)
+DURATION_LINE_RE = re.compile(r"^Duration:\s*[^\n]*\n+", re.I)
+WORKFLOW_SUMMARY_HEAD_RE = re.compile(
+    r'^Workflow(?:\s+"[^\n]*")?\s+(?:completed|failed|stopped|cancelled|canceled|timed[_ ]out)(?:[.:]|\s|$)',
+    re.I,
+)
+WORKFLOW_AGENT_RE = re.compile(
+    r"^\s*-\s+\[agent:[^\]\s]+\][^\n]*:\s*"
+    r"(?:done|error|failed|cancelled|canceled|timeout|timed[_ ]out|stopped)\s+"
+    r"\(([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\)(?:\s*:|\s*$)",
+    re.I | re.M,
 )
 AGENT_MESSAGE_RE = re.compile(r"\[Message\][^\n]*?\bcontent=(.*)", re.S)
 SYS_BOILERPLATE_RE = re.compile(
@@ -176,6 +196,17 @@ def _decode_json_prefix(text: str) -> object | None:
         return None
 
 
+def _extract_workflow_agent_ids(text: str, out: set[str]) -> None:
+    """Extract workflow child UUIDs only when text starts with a real run_workflow header."""
+    rest = TRUNCATION_PREVIEW_HEAD_RE.sub("", text.lstrip(), count=1).lstrip()
+    rest = DURATION_LINE_RE.sub("", rest, count=1).lstrip()
+    m_head = WORKFLOW_SUMMARY_HEAD_RE.match(rest)
+    if not m_head:
+        return
+    for m in WORKFLOW_AGENT_RE.finditer(rest[m_head.end():]):
+        out.add(m.group(1).lower())
+
+
 def _extract_child_ids_from_entry(obj: dict) -> set[str]:
     """Extract child conversation IDs strictly from structured AGY collaboration events."""
     found: set[str] = set()
@@ -185,6 +216,10 @@ def _extract_child_ids_from_entry(obj: dict) -> set[str]:
     if entry_type == "SYSTEM_MESSAGE":
         for m in SENDER_RE.finditer(content):
             found.add(m.group(1).lower())
+        cleaned = SYS_BOILERPLATE_RE.sub("", content).lstrip()
+        m_task = WORKFLOW_TASK_HEADER_RE.match(cleaned)
+        if m_task:
+            _extract_workflow_agent_ids(cleaned[m_task.end():], found)
         return found
 
     if entry_type == "PLANNER_RESPONSE" and isinstance(obj.get("tool_calls"), list):
@@ -211,6 +246,8 @@ def _extract_child_ids_from_entry(obj: dict) -> set[str]:
             payload = _decode_json_prefix(body)
             if payload is not None:
                 _collect_uuids_from_value(payload, found, require_added_status=True)
+        else:
+            _extract_workflow_agent_ids(body, found)
     return found
 
 
@@ -337,6 +374,17 @@ def _summarize_tool_calls(tool_calls: list) -> tuple[list[str], list[str]]:
         elif name == "invoke_subagent":
             role = _decode_tool_text(args.get("Role") or args.get("TypeName") or "")
             tags.append(f"{name}({role})" if role else name)
+        elif name == "finish":
+            raw_res = args.get("result")
+            if raw_res is None:
+                res_text = _sanitize_text(json.dumps(args, ensure_ascii=False)) if args else ""
+            elif isinstance(raw_res, str):
+                res_text = _decode_tool_text(raw_res)
+            else:
+                res_text = _sanitize_text(json.dumps(raw_res, ensure_ascii=False))
+            tags.append(name)
+            if res_text.strip():
+                messages.append(f"[finish]\n{_truncate_head_tail(res_text, MAX_AGENT_MSG_CHARS)}")
         elif name in SEND_MSG_TOOLS:
             recip = _decode_tool_text(args.get("Recipient") or args.get("recipient") or "")
             msg = _decode_tool_text(args.get("Message") or args.get("message") or "")

@@ -7,7 +7,7 @@
 
 1. **契约与规范锁定**：若上下文含 `Spec: <path>`，直读目标、豁免项、锁定规范、关键接口简表与验收命令，信任上游契约并仅对既有文件路径与受影响测试做轻量存在性核验。无前置 spec 时快扫 `VERIFICATION.md`、`DESIGN.md`、`CODING_STANDARDS.md`、`GLOSSARY.md`、`docs/adr/*.md`、目标目录 `AGENTS.md` 与 `.agents/rules/*.md`（缺省静默跳过）。
 2. **路线与要素透传**：锁定条款作阻断项，未锁定主观润色归非阻塞建议。上游已定实现路线、复用方案或 Prototype 路径与保留要素一并内联进编码与审查 `brief`；编码须按项目规范重写而避免照搬草稿代码，审查按锁定要素核对还原度。
-3. **广度只读摸底**：跨波次切分或无契约直入且需多文件摸底时，现场拼装动态 `run_workflow` 短脚本（带 `with_budget`），并行调用 `agy-scout`（仅具备 `[read_file, search_web]`，无目录列举或命令行工具）。探索陌生目录或外部仓库前，由主控先一次性枚举关键文件路径清单并传入 `brief`，仅要求返回「文件路径、关键接口/符号与受影响测试」精简清单：
+3. **广度只读摸底**：跨波次切分或无契约直入且需多文件摸底时，现场拼装动态 `run_workflow` 短脚本（带 `with_budget`），并行调用 `agy-scout`（仅具备 `[read_file, search_web]`，无目录列举或命令行工具）。探索陌生目录或外部仓库前，由主控按完整模块或技能包目录一次性列齐关键文件路径清单传入 `brief`（避免手选遗漏核心入口文件导致多轮补读），仅要求返回「文件路径、关键接口/符号与受影响测试」精简清单：
 
 ```python
 async def scout(scope):
@@ -30,7 +30,7 @@ for item in notes: log(item)
 
 1. **主会话直改与定向先于全量**：直接完成编码与真实运行验证，在汇报中说明跳过多编码工位的原因。主控直改、验收后单点微调与追增改动统一遵循「定向先于全量」：修改后先单独重跑受影响或失败的定向用例直至全部转绿，且确认无后续代码待改后，再运行全量回归测试。
 2. **锁定派审基线**：有 Git 仓库时先在 `feat/<主题>` 提交一次本地变更并记录 `HEAD` SHA（无 Git 目录记录目标文件校验指纹）；若契约或 `/agy-dev:grilling` 摘要含已确认的候选 `docs/adr/NNN-*.md` 或 `GLOSSARY.md` 更新，在此次提交一并落盘。纯文案或一两行拼写微调豁免独立审查。
-3. **派发独立盲审**：默认调用 1 名干净、具备命令执行权限的 `agy-code-reviewer`（`[read_file, run_command, manage_task]`，严禁写盘，跳过无壳沙盒代理），传入起止版本 SHA、改动文件清单、锁定规范、项目 `VERIFICATION.md`、用户豁免项及只读约束，要求先看 `git diff --stat` 再按路径分段查看或直读改动文件（严禁要求一次性展开全量 `git diff`）；涉及后端、状态机、API、持久化或 Web/3D 界面时传入 `references/fault-checklist.md` 绝对路径并要求先读再审。若改动横跨多高风险维度，按第 4 节范式并行盲审。
+3. **派发独立盲审**：默认调用 1 名干净、具备命令执行权限的 `agy-code-reviewer`（`[read_file, run_command, manage_task]`，严禁写盘，跳过无壳沙盒代理），传入起止版本 SHA、改动文件清单、锁定规范、项目 `VERIFICATION.md`、用户豁免项及只读约束，要求先看 `git diff --stat` 再按单文件窄上下文分段查看或直读改动文件（严禁多目录打包拉大 `git diff` 或对已整读文件重拉整份 diff）；若审校范围涉及评测或统计报告，一并给出原始 JSON 数据路径与关键字段概要；涉及后端、状态机、API、持久化或 Web/3D 界面时传入 `references/fault-checklist.md` 绝对路径并要求先读再审。若改动横跨多高风险维度，按第 4 节范式并行盲审。
 4. **审后零篡改核验**：核验 `git status --porcelain` 为空且 `git rev-parse HEAD` 等于派审前 SHA（无 Git 目录复核文件指纹一致）。
 
 ## 3. 路线 B：多模块可并行切片（原生 `/swarm`）
@@ -46,12 +46,12 @@ for item in notes: log(item)
 编码与合流期严禁放审查员进场；合流入库锁定 `HEAD` 后开展独立盲审（只读禁改盘、严禁 `fork` 主控，仅认现场运行、真实 diff 与时间线截图）。
 
 - **普通改动**：调用 1 名干净 `agy-code-reviewer` 核验真实运行、`VERIFICATION.md` 冒烟路径与锁定规范。
-- **多视角并发盲审**（横跨前后端、含 Web/3D 界面或高风险安全面时启用）：优先用动态 `run_workflow`（带 `with_budget`，最多 3 名并发、超时最高 1 小时、不设 `max_tokens`）并行调用 2~3 个 `agy-code-reviewer` 分视角审查，由主控去重合并为单一编号 P1/P2 清单再派返工；需板面互动或保留时间线截图时按 `references/swarm-collaboration.md` 起只读审查员：
+- **多视角并发盲审**（横跨前后端、含 Web/3D 界面或高风险安全面时启用）：优先用动态 `run_workflow`（带 `with_budget`，最多 3 名并发、超时最高 1 小时、不设 `max_tokens`）并行调用 2~3 个 `agy-code-reviewer` 分视角审查，派单中须为每视角划定**排他审计范围**（明确各自负责的文件与门禁，严禁重审邻视角文件或扫描仓外目录），由主控去重合并为单一编号 P1/P2 清单再派返工；需板面互动或保留时间线截图时按 `references/swarm-collaboration.md` 起只读审查员：
 
 ```python
 angles = [
-    "契约与测试视角：先看 git diff --stat 再按路径分段核验改动、验收命令、VERIFICATION.md 核心路径与断言强度。",
-    "安全与状态边界视角：先读 references/fault-checklist.md 核查鉴权、入参校验、并发状态与异常回滚。",
+    "契约与测试视角：排他负责指定测试与契约文件；先看 git diff --stat 再按单文件核验改动、验收命令、VERIFICATION.md 核心路径与断言强度。",
+    "安全与状态边界视角：排他负责指定核心源码；先读 references/fault-checklist.md 核查鉴权、入参校验、并发状态与异常回滚，勿重跑邻视角套件。",
 ]
 
 async def review(scope):

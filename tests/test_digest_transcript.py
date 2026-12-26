@@ -386,6 +386,253 @@ class DigestTranscriptTests(unittest.TestCase):
             for secret in ("BULKY_REPLACE_DROP", "BULKY_WRITE_DROP", "HUGE_BODY_DROP", "SECRET_SCRIPT_BODY"):
                 self.assertNotIn(secret, main_md)
 
+    def test_workflow_child_discovery_and_finish_payload_preservation(self) -> None:
+        main_id = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+        wf_async_child = "12121212-1212-4121-8121-121212121212"
+        wf_sync_child = "34343434-3434-4343-8343-343434343434"
+        wf_colon_role_child = "56565656-5656-4565-8565-565656565656"
+        wf_cmd_log_child = "23232323-2323-4232-8232-232323232323"
+        wf_sync_cmd_log_child = "45454545-4545-4454-8454-454545454545"
+        wf_timeout_child = "67676767-6767-4676-8676-676767676767"
+        foreign_quoted_agent = "99999999-9999-4999-8999-999999999911"
+        foreign_read_agent = "99999999-9999-4999-8999-999999999912"
+        foreign_cmd_agent = "99999999-9999-4999-8999-999999999913"
+        foreign_bg_cmd_agent = "99999999-9999-4999-8999-999999999914"
+        foreign_checks_agent = "99999999-9999-4999-8999-999999999915"
+        foreign_slice_agent = "99999999-9999-4999-8999-999999999916"
+        foreign_quoted_task_agent = "99999999-9999-4999-8999-999999999917"
+        peer_sender = "78787878-7878-4787-8787-787878787878"
+
+        with tempfile.TemporaryDirectory() as td:
+            brain = Path(td) / "brain"
+            out_dir = Path(td) / "out"
+            _write_transcript(brain, main_id, [
+                {
+                    "step_index": 1,
+                    "type": "SYSTEM_MESSAGE",
+                    "content": (
+                        "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n"
+                        "<SYSTEM_MESSAGE>\n"
+                        f"[Message] timestamp=2026-12-25Z sender={main_id}/task-255 priority=MESSAGE_PRIORITY_HIGH "
+                        f'content=Task id "{main_id}/task-255" finished with result:\n'
+                        "The tool's output was truncated due to being too long. You can find the full output in a file at file:///tmp/out.txt.\n\n"
+                        "Here is a preview with the middle of the output truncated:\n"
+                        "Duration: 2m18s\n"
+                        'Workflow "Parallel blind review" completed.\n'
+                        "Logs:\n"
+                        "Command exited with code 1.\n"
+                        "[FAIL (exit 2)] unit_tests\n"
+                        f'- [agent:agy-code-reviewer] Perspective A: done ({wf_async_child}): "REJECT"\n'
+                        f'- [agent:agy-code-reviewer] Scope: scripts & tests: failed ({wf_colon_role_child}): "timeout"\r\n'
+                        f'- [agent:agy-code-reviewer] Log Reader: done ({wf_cmd_log_child})   \n'
+                        "</SYSTEM_MESSAGE>"
+                    ),
+                },
+                {
+                    "step_index": 2,
+                    "type": "GENERIC",
+                    "content": (
+                        "Created At: 2026-12-25T01:00:00Z\n"
+                        'Duration: 18s\nWorkflow "Quick scout" completed.\n'
+                        "Command exited with code 1.\n"
+                        f'- [agent:agy-scout] Scout A: done ({wf_sync_child}): "ok"\n'
+                        f'- [agent:agy-scout] Scout B: done ({wf_sync_cmd_log_child}): "ok"\n'
+                    ),
+                },
+                {
+                    "step_index": 3,
+                    "type": "GENERIC",
+                    "content": (
+                        'Workflow "Timed out workflow" timed out.\n'
+                        f'- [agent:agy-scout] Scout T: timed out ({wf_timeout_child})\n'
+                    ),
+                },
+                {
+                    "step_index": 4,
+                    "type": "SYSTEM_MESSAGE",
+                    "content": (
+                        "<SYSTEM_MESSAGE>\n"
+                        f"[Message] timestamp=2026-12-25Z sender={peer_sender} content=Quoting log:\n"
+                        f"[Message] timestamp=2026-12-25Z sender={main_id}/task-88 content=Task id \"{main_id}/task-88\" finished with result:\n"
+                        'Workflow "Quoted" completed.\n'
+                        f'- [agent:agy-scout] Fake: done ({foreign_quoted_agent}): "ignore"\n'
+                        f'- [agent:agy-scout] FakeTask: done ({foreign_quoted_task_agent}): "ignore"\n'
+                        "</SYSTEM_MESSAGE>"
+                    ),
+                },
+                {
+                    "step_index": 5,
+                    "type": "GENERIC",
+                    "content": (
+                        "Showing lines 1-3 of 3\n"
+                        '1: Workflow "Doc example" completed.\n'
+                        f'2: - [agent:agy-scout] Doc: done ({foreign_read_agent}): "ignore"\n'
+                    ),
+                },
+                {
+                    "step_index": 6,
+                    "type": "GENERIC",
+                    "exit_code": 0,
+                    "content": (
+                        'Command exited with code 0.\nDuration: 2s\n'
+                        f'- [agent:agy-scout] Cmd: done ({foreign_cmd_agent}): "ignore"\n'
+                    ),
+                },
+                {
+                    "step_index": 7,
+                    "type": "SYSTEM_MESSAGE",
+                    "content": (
+                        "<SYSTEM_MESSAGE>\n"
+                        f"[Message] timestamp=2026-12-25Z sender={main_id}/task-99 priority=MESSAGE_PRIORITY_HIGH "
+                        f'content=Task id "{main_id}/task-99" finished with result:\n'
+                        'Command exited with code 0.\nCommand output:\n'
+                        'Workflow "Not a real workflow" completed.\n'
+                        f'- [agent:agy-scout] BgCmd: done ({foreign_bg_cmd_agent}): "ignore"\n'
+                        "</SYSTEM_MESSAGE>"
+                    ),
+                },
+                {
+                    "step_index": 8,
+                    "type": "GENERIC",
+                    "content": (
+                        "Checks: 1/1 passed, 0 failed\n"
+                        'Workflow "Inside check output" completed.\n'
+                        f'- [agent:agy-scout] CheckFake: done ({foreign_checks_agent}): "ignore"\n'
+                    ),
+                },
+                {
+                    "step_index": 9,
+                    "type": "GENERIC",
+                    "content": (
+                        "## Slice tests/fixture.md:1-10\n"
+                        'Workflow "Inside slice" completed.\n'
+                        f'- [agent:agy-scout] SliceFake: done ({foreign_slice_agent}): "ignore"\n'
+                    ),
+                },
+            ])
+
+            long_verdict = (
+                "- **裁决**：`REJECT`\n- **阻断项**（P1）：scripts/lint_skill.py:20 missing left boundary\n"
+                + ("Detail line for truncation coverage.\n" * 60)
+                + "TAIL_FINISH_VERDICT_MARKER"
+            )
+            _write_transcript(brain, wf_async_child, [
+                {
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "content": "",
+                    "tool_calls": [
+                        {"name": "finish", "args": {"result": json.dumps(long_verdict, ensure_ascii=False)}},
+                    ],
+                },
+            ])
+            _write_transcript(brain, wf_sync_child, [
+                {
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "content": "",
+                    "tool_calls": [
+                        {"name": "finish", "args": {"result": {"verdict": "PASS", "p1": 0}}},
+                    ],
+                },
+            ])
+            _write_transcript(brain, wf_colon_role_child, [
+                {
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "content": "",
+                    "tool_calls": [
+                        {"name": "finish", "args": {"result": '"Truncated string verdict without closing quote\\nP1-1'}},
+                    ],
+                },
+            ])
+            _write_transcript(brain, wf_cmd_log_child, [
+                {
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "content": "",
+                    "tool_calls": [
+                        {"name": "finish", "args": {"result": False}},
+                    ],
+                },
+            ])
+            _write_transcript(brain, wf_sync_cmd_log_child, [
+                {
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "content": "",
+                    "tool_calls": [
+                        {"name": "finish", "args": {"result": 0}},
+                    ],
+                },
+            ])
+            _write_transcript(brain, wf_timeout_child, [
+                {
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "content": "",
+                    "tool_calls": [
+                        {"name": "finish", "args": {"status": "timed_out"}},
+                    ],
+                },
+            ])
+            for cid in (
+                peer_sender,
+                foreign_quoted_agent,
+                foreign_read_agent,
+                foreign_cmd_agent,
+                foreign_bg_cmd_agent,
+                foreign_checks_agent,
+                foreign_slice_agent,
+                foreign_quoted_task_agent,
+            ):
+                _write_transcript(brain, cid, [{"step_index": 1, "type": "PLANNER_RESPONSE", "content": "noop"}])
+
+            proc = _run_py(
+                DIGEST_SCRIPT,
+                "--conversation-id",
+                main_id,
+                "--brain-root",
+                str(brain),
+                "--output-dir",
+                str(out_dir),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            expected = sorted([
+                wf_async_child,
+                wf_sync_child,
+                wf_colon_role_child,
+                wf_cmd_log_child,
+                wf_sync_cmd_log_child,
+                wf_timeout_child,
+                peer_sender,
+            ])
+            self.assertEqual(data["child_ids"], expected)
+            for foreign in (
+                foreign_quoted_agent,
+                foreign_read_agent,
+                foreign_cmd_agent,
+                foreign_bg_cmd_agent,
+                foreign_checks_agent,
+                foreign_slice_agent,
+                foreign_quoted_task_agent,
+            ):
+                self.assertNotIn(foreign, data["child_ids"])
+
+            files_by_id = {item["conv_id"]: Path(item["path"]).read_text(encoding="utf-8") for item in data["files"]}
+            self.assertIn("[finish]", files_by_id[wf_async_child])
+            self.assertIn("REJECT", files_by_id[wf_async_child])
+            self.assertIn("TAIL_FINISH_VERDICT_MARKER", files_by_id[wf_async_child])
+            self.assertIn("[truncated ", files_by_id[wf_async_child])
+            self.assertIn("[finish]", files_by_id[wf_sync_child])
+            self.assertIn('"verdict": "PASS"', files_by_id[wf_sync_child])
+            self.assertIn("Truncated string verdict without closing quote", files_by_id[wf_colon_role_child])
+            self.assertIn("[finish]\nfalse", files_by_id[wf_cmd_log_child])
+            self.assertIn("[finish]\n0", files_by_id[wf_sync_cmd_log_child])
+            self.assertIn('"status": "timed_out"', files_by_id[wf_timeout_child])
+            self.assertNotIn(f"from={main_id[:8]}", files_by_id[main_id])
+
     def test_zero_legacy_extract_friction_refs(self) -> None:
         legacy_name = "extract_" + "friction.py"
         self.assertFalse((REPO_ROOT / "skills" / "swarm-retro" / "scripts" / legacy_name).exists())
