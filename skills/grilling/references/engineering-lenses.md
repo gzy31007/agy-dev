@@ -14,7 +14,7 @@
 | `docs/adr/*.md` | 受影响模块的有效架构决策，先确认沿用还是放开该边界，避免无意违背或误将存量限制当不可动前提 |
 | 目标目录 `AGENTS.md`、`.agents/rules/*.md` 与受影响源码 | 局部约束、现有接口契约与真实调用链 |
 
-派发 `agy-scout` 做跨模块广度摸底时须注意其仅具备 `read_file` 与 `search_web`（无目录列举或命令行工具）；探索陌生目录或外部仓库前，由主控先一次性枚举关键文件路径清单并传入 `brief`，避免只读角色盲猜路径。多模块并发摸底可现场拼装短动态 `run_workflow`（统一加 `with_budget` 限制并发数与超时；不设 `max_tokens`，避免多轮 `cache_read_tokens` 触发连坐取消）：
+派发 `agy-scout` 做跨模块广度摸底时须注意其仅具备 `read_file` 与 `search_web`（无目录列举或命令行工具）；默认模型传 `"Gemini Helium (High)"`（用户显式指定时覆盖，若当前环境不可用或模型更名则回退 `flash` 或省略 `model` 继承主会话模型）。探索陌生目录或外部仓库前，由主控先一次性枚举关键文件路径清单并传入 `brief`，避免只读角色盲猜路径。多模块并发摸底可现场拼装短动态 `run_workflow`（统一加 `with_budget` 限制并发数与超时；不设 `max_tokens`，避免多轮 `cache_read_tokens` 触发连坐取消）：
 
 ```python
 async def scout_all(scope):
@@ -23,6 +23,7 @@ async def scout_all(scope):
         schema={"type": "string"},
         role=f"Scout {t}",
         type_name="agy-scout",
+        model="Gemini Helium (High)",
     ))
 
 summaries = await with_budget(scout_all, max_agents=4, max_seconds=180)
