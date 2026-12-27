@@ -206,6 +206,41 @@ class ValidatePluginUnitTests(unittest.TestCase):
             self.assertIn("banned_phrase", joined)
             self.assertIn("paragraph exceeds 4 lines", joined)
 
+    def test_validate_plugin_rejects_compact_in_skills_and_agents_but_allows_adr(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _create_valid_plugin(root)
+            (root / "docs" / "adr").mkdir(parents=True)
+            (root / "docs" / "adr" / "002-demo.md").write_text(
+                "# ADR 002\n\n- Context: Replaces `/compact` with fresh session handoff.\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(validate_plugin.validate_repo(root, skip_agy=True), [])
+
+            # /compact in skill SKILL.md -> rejected
+            (root / "skills" / "demo-skill" / "SKILL.md").write_text(
+                "---\n"
+                "name: demo-skill\n"
+                'description: "用于演示校验流程并输出结构化摘要，当测试需要最小合法技能包时触发，勿用于业务开发。"\n'
+                "---\n\n"
+                "# Demo Skill\n\n"
+                "执行前先运行 `/compact` 压缩上下文。\n",
+                encoding="utf-8",
+            )
+            errs_skill = validate_plugin.validate_repo(root, skip_agy=True)
+            self.assertTrue(any("forbidden_compact_command" in e for e in errs_skill), errs_skill)
+
+        # /compact in agent -> rejected
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _create_valid_plugin(root)
+            (root / "agents" / "agy-scout.md").write_text(
+                _agent_md("agy-scout", "[read_file, search_web]", body="避免 `/compact` 丢失上下文。\n"),
+                encoding="utf-8",
+            )
+            errs_agent = validate_plugin.validate_repo(root, skip_agy=True)
+            self.assertTrue(any("forbidden_compact_command" in e for e in errs_agent), errs_agent)
+
     def test_validate_plugin_rejects_cjk_paren_before_bold_close(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             bad = Path(td) / "bad.md"
@@ -444,6 +479,7 @@ class RepoContractTests(unittest.TestCase):
         self.assertIn("agy-scout", knowledge_text)
         self.assertIn("agy-doc-reviewer", knowledge_text)
         self.assertIn("agy-retro-reader", retro_skill)
+        self.assertIn("scripts/resolve_spec.py", swarm_run_skill)
         self.assertIn("scripts/digest_transcript.py", retro_skill)
         self.assertIn("eval_runner.py", eval_proto)
 

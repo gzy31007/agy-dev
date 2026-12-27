@@ -6,11 +6,11 @@ description: "Executes delivery and independent blind review for software engine
 # swarm-run · 双模执行与独立盲审
 
 围绕「交付执行 + 独立盲审」完成任务闭环，同时服务软件研发与日常学习办公两类场景。
-入口可读取 `/agy-dev:to-spec` 产出的 `Spec: <path>`，也可直接消费当前会话内 `/agy-dev:grilling`、`/plan`、`ui-audit`、路线图切片或 `/agy-dev:debug-fix` 已定结论。
+入口可读取 `/agy-dev:to-spec` 产出的 `Spec: <8位短码>`（支持 `<短码>/<slug>`、完整 UUID 或绝对路径），也可直接消费当前会话内 `/agy-dev:grilling`、`/plan`、`ui-audit`、路线图切片或 `/agy-dev:debug-fix` 已定结论。
 
 ## Workflow
 
-1. **载入契约与约束锁定**：若上下文提供 `Spec: <path>`，直读其目标、豁免项、锁定约束、关键接口简表与验收标准，仅对既有输入路径做轻量存在性核验，避免重复通读全量材料。
+1. **载入契约与约束锁定**：若上下文提供 `Spec: <ref>`（8 位短码、`<短码>/<slug>`、UUID 或路径），先运行 `scripts/resolve_spec.py --ref <ref>` 定位本地契约路径并直读其目标、豁免项、锁定约束、关键接口简表与验收标准，仅对既有输入路径做轻量存在性核验，避免重复通读全量材料。
    若直接从当前会话进入且无前置简报，按对应领域透镜快速盘点适用规范、资料清单与用户豁免项；锁定条款作阻断项，未锁定主观润色归非阻塞建议。
 2. **按任务本质语义分流**：严禁以 `.git` 目录存在与否推断场景，一律按目标与交付物语义分流：
    - 涉及代码、配置、构建、测试或架构改动 → 走研发执行路径（加载 `references/engineering-run.md`）。
@@ -21,7 +21,7 @@ description: "Executes delivery and independent blind review for software engine
 4. **独立盲审与定向热修**：产出就绪后先锁定基线快照，再派生干净、严格只读的专职角色盲审挑刺。
    高风险或复杂任务通过动态 `run_workflow` 并发多视角盲审，待全部已派审查员均对最新基线回报完毕并由主控去重合并为单一编号清单后再定向热修或放行；纯微调豁免规则见对应透镜，连续返工满 2~3 轮即熔断交用户裁决。
 5. **交付验收与后续衔接**：核验成品完整、盲审期间基线零篡改、工作区无残留临时草稿；研发交付后即使用户口头要求「ship / 合入 / 发版」，一律交 `/agy-dev:swarm-ship` 跑机械预检，严禁裸执行 `git merge` 或 `git push`。
-   发生返工、报错或阻塞时，交付末尾打印当前主会话 ID 与子工位/子代理 ID 列表并提示 `/agy-dev:swarm-retro`；顺风零卡点时省略。
+   发生返工、报错或阻塞时，交付末尾仅单行输出 `Retro: <8位小写短码>` 并提示在干净新会话运行 `/agy-dev:swarm-retro`（子代理与上游会话由脱水脚本自动发现，严禁输出长路径或复制型长提示词）；顺风零卡点时省略。
 
 ## 场景分流与基线对照
 
@@ -50,9 +50,13 @@ description: "Executes delivery and independent blind review for software engine
 - **研发多模块进入原生 `/swarm` 路线 B 时加载**：`references/swarm-collaboration.md`。
 - **后端、状态机、API、持久化或 Web/3D 界面审查时传入**：`references/fault-checklist.md`（传入审查方绝对路径并要求先读再审）。
 
+## On-Demand Scripts
+
+- 入口携带 `Spec: <8位短码>`、`Spec: <短码>/<slug>` 或 UUID 时运行 `scripts/resolve_spec.py --ref <ref>`（加 `PYTHONDONTWRITEBYTECODE=1`），解析本地契约绝对路径与首行 `source_sessions`。
+
 ## Gotchas
 
 - **先锁基线再派审**：派发独立盲审前必须先提交或记录校验指纹，审后核验基线零篡改；多视角盲审必须等全部已派审查员对最新 `HEAD` 均返回 `PASS` 方可清场放行。
 - **动态脚本零静态沉淀**：`run_workflow` 按当下任务现场拼装短脚本并挂载 `with_budget`（严禁设 `max_tokens`），禁止落地固化业务逻辑的静态 `.py` 脚本。
 - **严防绕过发版预检**：验收后即使用户口头说「ship / 合入 / 发版」，一律交 `/agy-dev:swarm-ship` 跑机械预检，严禁在主干直接合入或推送。
-- **按需衔接复盘**：发生返工、报错或阻塞时，交付末尾附上主会话与子工位/子代理 ID 并提示 `/agy-dev:swarm-retro`；零卡点时省略。
+- **按需衔接复盘**：发生返工、报错或阻塞时，交付末尾仅单行输出 `Retro: <8位短码>` 并提示在新会话运行 `/agy-dev:swarm-retro`；零卡点时省略。

@@ -32,7 +32,7 @@ disable-model-invocation: true
 | 命中条件 | 下游路由 |
 | --- | --- |
 | 存在多种修法需产品取舍，或修复会改变对外接口、数据格式与既有行为规则 | 转 `/agy-dev:grilling` 收敛方案与契约 |
-| 需跨多个独立模块大改（例如含同源点在内涉及超过 3~4 个核心业务文件或大范围前后端联动） | 转 `/agy-dev:to-spec`（需跨 `/compact` 时）与 `/agy-dev:swarm-run` |
+| 需跨多个独立模块大改（例如含同源点在内涉及超过 3~4 个核心业务文件或大范围前后端联动） | 转 `/agy-dev:to-spec` 固化契约并在干净新会话交 `/agy-dev:swarm-run` |
 
    - 根因单一、改动局限在单模块少量关联文件与测试的小 bug，获得用户明确批准后进入第 4 步。
 
@@ -43,7 +43,7 @@ disable-model-invocation: true
 
 5. **防改坏回归与收尾交接**：
    - 核对项目 `VERIFICATION.md` 快速机械门禁与高风险不变量（如有），Python 命令附带 `PYTHONDONTWRITEBYTECODE=1` 并确保工作树洁净。
-   - 向用户汇报根因结论、同源排查结果、改动文件、复现前后证据与分支状态，提示可由 `/agy-dev:swarm-ship` 合入或发版；若暴露验收盲区，收尾顺口提示按需运行 `/agy-dev:create-verification` 补全剧本（严禁越权自动修改 `VERIFICATION.md`）；若过程经历返工或熔断，附主会话与子代理 ID 并提示 `/agy-dev:swarm-retro`。
+   - 向用户汇报根因结论、同源排查结果、改动文件、复现前后证据与分支状态，提示可由 `/agy-dev:swarm-ship` 合入或发版；若暴露验收盲区，收尾顺口提示按需运行 `/agy-dev:create-verification` 补全剧本（严禁越权自动修改 `VERIFICATION.md`）；若过程经历返工或熔断，末尾仅单行输出 `Retro: <8位短码>` 并提示在干净新会话运行 `/agy-dev:swarm-retro`。
 
 ## On-Demand References
 

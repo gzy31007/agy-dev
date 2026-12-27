@@ -10,6 +10,14 @@ import sys
 from pathlib import Path
 
 EXACT_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+SHORT_PREFIX_RE = re.compile(r"^[0-9a-f]{8}(?:-[0-9a-f-]{0,27})?$", re.I)
+SPEC_OR_CHECKPOINT_NAME_RE = re.compile(r"^(?:spec\.md|.+?-spec\.md|checkpoint\.md)$", re.I)
+DISK_SOURCE_SESSIONS_RE = re.compile(r"^\s*<!--\s*agy-source-sessions:\s*([0-9a-f,\s-]+?)\s*-->\s*$", re.I)
+READ_SOURCE_SESSIONS_RE = re.compile(
+    r"^\s*(?:\d+:\s*)?<!--\s*agy-source-sessions:\s*([0-9a-f,\s-]+?)\s*-->\s*$",
+    re.I,
+)
+READ_LINES_START_ONE_RE = re.compile(r"^(?:Showing lines 1-\d+ of \d+|Partial read \(lines 1-\d+ of \d+\))")
 SENDER_RE = re.compile(
     r"\[Message\][^\n]*?\bsender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?![0-9a-f-/])",
     re.I,
@@ -110,6 +118,103 @@ def find_transcript(conv_id: str, brain_root: Path | None, home: Path | None = N
         if p.is_file():
             return p
     return None
+
+
+def resolve_conversation(
+    ref: str,
+    brain_root: Path | None,
+    home: Path | None = None,
+) -> tuple[str | None, Path | None, dict[str, object] | None]:
+    """Resolve an 8-char short code or full UUID to (conv_id, transcript_path, error_payload)."""
+    cleaned = re.sub(r"^Retro:\s*", "", ref.strip(), flags=re.I).strip().lower()
+    if not cleaned:
+        return None, None, {
+            "error": "missing --conversation-id or ANTIGRAVITY_CONVERSATION_ID",
+            "fix": "Pass --conversation-id <8-char-short-code-or-uuid> or set ANTIGRAVITY_CONVERSATION_ID.",
+            "candidates": [],
+        }
+
+    if EXACT_UUID_RE.match(cleaned):
+        found = find_transcript(cleaned, brain_root, home=home)
+        if found:
+            return cleaned, found, None
+        return None, None, {
+            "error": "transcript not found",
+            "fix": "Verify --conversation-id or pass --brain-root <path-to-brain-dir> pointing to the AGY profile brain directory.",
+            "conversation_id": cleaned,
+            "candidates": [],
+        }
+
+    if not SHORT_PREFIX_RE.match(cleaned):
+        return None, None, {
+            "error": f"invalid conversation reference: '{cleaned}'",
+            "fix": "Pass at least an 8-char lowercase hex short code or a full UUID.",
+            "conversation_id": cleaned,
+            "candidates": [],
+        }
+
+    matches: dict[str, Path] = {}
+    for root in _candidate_brain_dirs(brain_root, home=home):
+        if not root.is_dir():
+            continue
+        for child in sorted(root.iterdir()):
+            if not child.is_dir():
+                continue
+            name_low = child.name.lower()
+            if EXACT_UUID_RE.match(name_low) and name_low.startswith(cleaned) and name_low not in matches:
+                tp = child / ".system_generated" / "logs" / "transcript.jsonl"
+                if tp.is_file():
+                    matches[name_low] = tp
+
+    if len(matches) == 1:
+        full_id, tp = next(iter(matches.items()))
+        return full_id, tp, None
+    if len(matches) > 1:
+        return None, None, {
+            "error": f"ambiguous short code '{cleaned}' matched {len(matches)} sessions",
+            "fix": "Pass a longer UUID prefix or full UUID from candidates to disambiguate.",
+            "conversation_id": cleaned,
+            "candidates": sorted(matches.keys()),
+        }
+    return None, None, {
+        "error": "transcript not found",
+        "fix": "Verify --conversation-id (8-char short code or full UUID) or pass --brain-root <path-to-brain-dir>.",
+        "conversation_id": cleaned,
+        "candidates": [],
+    }
+
+
+def _extract_source_sessions_from_lines(lines: list[str], pattern: re.Pattern[str]) -> set[str]:
+    """Extract valid UUIDs from the leading agy-source-sessions HTML comment in the first 3 lines."""
+    found: set[str] = set()
+    for line in lines[:3]:
+        m = pattern.match(line)
+        if not m:
+            continue
+        for token in m.group(1).split(","):
+            cand = token.strip().lower()
+            if _is_uuid(cand):
+                found.add(cand)
+        break
+    return found
+
+
+def _extract_source_sessions_from_file(path: Path) -> set[str]:
+    """Read the first 3 lines of an existing spec/checkpoint file for agy-source-sessions."""
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()[:3]
+    except OSError:
+        return set()
+    return _extract_source_sessions_from_lines(lines, DISK_SOURCE_SESSIONS_RE)
+
+
+def _is_spec_or_checkpoint_path(raw_path: str) -> bool:
+    """Return True only when the path basename is spec.md, <slug>-spec.md, or checkpoint.md."""
+    clean = raw_path.strip().replace("\\", "/")
+    if not clean:
+        return False
+    basename = clean.rsplit("/", 1)[-1]
+    return bool(SPEC_OR_CHECKPOINT_NAME_RE.match(basename))
 
 
 def _sanitize_text(text: str) -> str:
@@ -475,10 +580,12 @@ def _format_entry(obj: dict) -> str | None:
     return f"- {step_label} [{entry_type}]: {preview} ... [omitted {omitted} chars]"
 
 
-def digest_transcript(path: Path, conv_id: str, role: str) -> tuple[str, int, set[str]]:
-    """Dehydrate one transcript.jsonl into compact Markdown and return (digest, steps, child_ids)."""
+def digest_transcript(path: Path, conv_id: str, role: str) -> tuple[str, int, set[str], set[str]]:
+    """Dehydrate one transcript.jsonl into compact Markdown and return (digest, steps, child_ids, upstream_ids)."""
     blocks: list[str] = [f"# Session Digest ({role}: {conv_id})"]
     child_ids: set[str] = set()
+    upstream_ids: set[str] = set()
+    pending_spec_read = False
     steps = 0
     for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
         if not raw.strip():
@@ -491,10 +598,40 @@ def digest_transcript(path: Path, conv_id: str, role: str) -> tuple[str, int, se
             continue
         steps += 1
         child_ids.update(_extract_child_ids_from_entry(obj))
+
+        entry_type = str(obj.get("type") or "")
+        if entry_type == "PLANNER_RESPONSE" and isinstance(obj.get("tool_calls"), list):
+            has_missing_spec_read = False
+            has_other_read = False
+            for tc in obj["tool_calls"]:
+                if not isinstance(tc, dict) or tc.get("name") != "read_file":
+                    continue
+                args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+                raw_path = _decode_tool_text(args.get("Path") or args.get("path") or "").strip()
+                if not raw_path:
+                    continue
+                if _is_spec_or_checkpoint_path(raw_path):
+                    p = Path(raw_path).expanduser()
+                    if p.is_file():
+                        upstream_ids.update(_extract_source_sessions_from_file(p))
+                    else:
+                        has_missing_spec_read = True
+                else:
+                    has_other_read = True
+            pending_spec_read = has_missing_spec_read and not has_other_read
+        elif entry_type == "GENERIC" and pending_spec_read:
+            body = _strip_timestamps(_sanitize_text(str(obj.get("content") or ""))).lstrip()
+            if READ_LINES_START_ONE_RE.match(body):
+                body_lines = body.splitlines()[1:4]
+                upstream_ids.update(_extract_source_sessions_from_lines(body_lines, READ_SOURCE_SESSIONS_RE))
+            pending_spec_read = False
+        else:
+            pending_spec_read = False
+
         block = _format_entry(obj)
         if block:
             blocks.append(block)
-    return _sanitize_text("\n\n".join(blocks) + "\n"), steps, child_ids
+    return _sanitize_text("\n\n".join(blocks) + "\n"), steps, child_ids, upstream_ids
 
 
 def _make_filename(role: str, conv_id: str, used_names: set[str]) -> str:
@@ -534,14 +671,13 @@ def main() -> int:
         )
 
     brain_root = Path(args.brain_root).expanduser() if args.brain_root else None
-    main_path = find_transcript(conv_id, brain_root)
-    if not main_path:
-        return _fail(
-            "transcript not found",
-            "Verify --conversation-id or pass --brain-root <path-to-brain-dir> pointing to the AGY profile brain directory.",
-            conversation_id=conv_id,
-        )
+    resolved_id, main_path, err = resolve_conversation(conv_id, brain_root)
+    if err is not None or not resolved_id or not main_path:
+        err = err or {"error": "transcript not found", "fix": "Verify --conversation-id.", "candidates": []}
+        extra_err = {k: v for k, v in err.items() if k not in ("error", "fix")}
+        return _fail(str(err["error"]), str(err["fix"]), **extra_err)
 
+    conv_id = resolved_id
     actual_root = main_path.parents[3]
     out_dir = (
         Path(args.output_dir).expanduser().resolve()
@@ -550,27 +686,61 @@ def main() -> int:
     )
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    main_digest, main_steps, discovered = digest_transcript(main_path, conv_id, role="main")
-    extra = {x.strip().lower() for x in args.extra_ids.split(",") if x.strip()}
+    extra: set[str] = set()
+    for raw_extra in (x.strip() for x in args.extra_ids.split(",") if x.strip()):
+        if EXACT_UUID_RE.match(raw_extra):
+            extra.add(raw_extra.lower())
+            continue
+        ex_id, _, ex_err = resolve_conversation(raw_extra, actual_root)
+        if ex_err is not None and brain_root is None:
+            ex_id, _, ex_err = resolve_conversation(raw_extra, None)
+        if ex_err is not None or not ex_id:
+            ex_err = ex_err or {"error": f"extra id not found: {raw_extra}", "fix": "Verify --extra-ids."}
+            extra_err = {k: v for k, v in ex_err.items() if k not in ("error", "fix")}
+            return _fail(str(ex_err["error"]), str(ex_err["fix"]), **extra_err)
+        extra.add(ex_id)
 
-    # Breadth-first structured discovery across child sessions under the same brain root.
-    visited = {conv_id.lower()}
-    pending = sorted((discovered | extra) - visited)
+    main_digest, main_steps, main_children, main_upstreams = digest_transcript(main_path, conv_id, role="main")
+
+    # Breadth-first lineage discovery: first trace upstream sessions via spec/checkpoint markers,
+    # then traverse child sessions spawned by main, upstream, or --extra-ids.
+    visited = {conv_id}
+    upstream_pending = sorted(main_upstreams - visited)
+    upstream_records: list[tuple[str, Path, str, int]] = []
+    discovered_children: set[str] = set(main_children) | extra
+
+    while upstream_pending:
+        uid = upstream_pending.pop(0)
+        if uid in visited:
+            continue
+        visited.add(uid)
+        up = find_transcript(uid, actual_root) or (find_transcript(uid, None) if brain_root is None else None)
+        if not up:
+            continue
+        udigest, usteps, uchildren, uupstreams = digest_transcript(up, uid, role="upstream")
+        upstream_records.append((uid, up, udigest, usteps))
+        discovered_children.update(uchildren)
+        for earlier in sorted(uupstreams - visited):
+            if earlier not in upstream_pending:
+                upstream_pending.append(earlier)
+
+    child_pending = sorted(discovered_children - visited)
     child_records: list[tuple[str, Path, str, int]] = []
-    while pending:
-        cid = pending.pop(0)
+    while child_pending:
+        cid = child_pending.pop(0)
         if cid in visited:
             continue
         visited.add(cid)
-        cp = find_transcript(cid, actual_root)
+        cp = find_transcript(cid, actual_root) or (find_transcript(cid, None) if brain_root is None else None)
         if not cp:
             continue
-        cdigest, csteps, cchildren = digest_transcript(cp, cid, role="child")
+        cdigest, csteps, cchildren, _ = digest_transcript(cp, cid, role="child")
         child_records.append((cid, cp, cdigest, csteps))
         for grand in sorted(cchildren - visited):
-            if grand not in pending:
-                pending.append(grand)
+            if grand not in child_pending:
+                child_pending.append(grand)
 
+    upstream_records.sort(key=lambda item: item[0])
     child_records.sort(key=lambda item: item[0])
     used_names: set[str] = set()
     files_meta: list[dict[str, object]] = []
@@ -589,6 +759,8 @@ def main() -> int:
         })
 
     _write_one("main", conv_id, main_path, main_digest, main_steps)
+    for uid, up, udigest, usteps in upstream_records:
+        _write_one("upstream", uid, up, udigest, usteps)
     for cid, cp, cdigest, csteps in child_records:
         _write_one("child", cid, cp, cdigest, csteps)
 
@@ -596,6 +768,7 @@ def main() -> int:
         "conversation_id": conv_id,
         "brain_root": str(actual_root),
         "output_dir": str(out_dir),
+        "upstream_ids": [item[0] for item in upstream_records],
         "child_ids": [item[0] for item in child_records],
         "total_raw_bytes": sum(int(item["raw_bytes"]) for item in files_meta),
         "total_digest_bytes": sum(int(item["digest_bytes"]) for item in files_meta),

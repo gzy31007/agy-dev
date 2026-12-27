@@ -100,6 +100,8 @@ def _scan_markdown_rules(path: Path, rel: str, check_style: bool) -> list[str]:
                 hits.append(f"{rel}:{lineno}: emoji")
             if not in_code and "）**" in INLINE_CODE_RE.sub("", line):
                 hits.append(f"{rel}:{lineno}: cjk_paren_before_bold_close (move ） outside **)")
+        if (rel.startswith("skills/") or rel.startswith("agents/")) and "/compact" in line.lower():
+            hits.append(f"{rel}:{lineno}: forbidden_compact_command (use fresh session handoff instead)")
     if check_style:
         body_lines, offset = _strip_frontmatter_lines(lines)
         hits.extend(_check_paragraphs(body_lines, rel, offset=offset))

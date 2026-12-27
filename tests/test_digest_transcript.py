@@ -633,6 +633,140 @@ class DigestTranscriptTests(unittest.TestCase):
             self.assertIn('"status": "timed_out"', files_by_id[wf_timeout_child])
             self.assertNotIn(f"from={main_id[:8]}", files_by_id[main_id])
 
+    def test_short_code_expansion_collision_and_multi_hop_upstream_lineage(self) -> None:
+        plan_id = "10101010-1111-4111-8111-111111111111"
+        scout_id = "20202020-2222-4222-8222-222222222222"
+        exec1_id = "30303030-3333-4333-8333-333333333333"
+        exec2_id = "40404040-4444-4444-8444-444444444444"
+        reviewer_id = "50505050-5555-4555-8555-555555555555"
+        extra_id = "60606060-6666-4666-8666-666666666666"
+        foreign_test_uuid = "99999999-9999-4999-8999-999999999988"
+        coll_a = "deadbeef-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        coll_b = "deadbeef-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+
+        with tempfile.TemporaryDirectory() as td:
+            brain = Path(td) / "brain"
+            out_dir = Path(td) / "out"
+            spec_path = brain / plan_id / "spec.md"
+            spec_path.parent.mkdir(parents=True, exist_ok=True)
+            spec_path.write_text(f"<!-- agy-source-sessions: {plan_id} -->\n# Plan Spec\n", encoding="utf-8")
+
+            ckpt_path = brain / exec1_id / "scratch" / "checkpoint.md"
+            ckpt_path.parent.mkdir(parents=True, exist_ok=True)
+            ckpt_path.write_text(
+                f"<!-- agy-source-sessions: {plan_id},{exec1_id} -->\n# Exec1 Checkpoint\n",
+                encoding="utf-8",
+            )
+
+            # Non-contract source file containing a test marker must NEVER be harvested
+            test_src = Path(td) / "test_digest_transcript.py"
+            test_src.write_text(
+                f"<!-- agy-source-sessions: {foreign_test_uuid} -->\n# fake test fixture\n",
+                encoding="utf-8",
+            )
+
+            _write_transcript(brain, plan_id, [
+                {"step_index": 1, "type": "USER_INPUT", "content": "/agy-dev:grilling"},
+                {
+                    "step_index": 2,
+                    "type": "GENERIC",
+                    "content": "Created the following subagent:\n" + json.dumps({"conversationId": scout_id, "role": "Scout"}),
+                },
+            ])
+            _write_transcript(brain, scout_id, [
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "content": "Scout report"},
+            ])
+            _write_transcript(brain, exec1_id, [
+                {
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "content": "Reading spec",
+                    "tool_calls": [{"name": "read_file", "args": {"Path": json.dumps(str(spec_path))}}],
+                },
+            ])
+            _write_transcript(brain, exec2_id, [
+                {
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "content": "Reading checkpoint",
+                    "tool_calls": [{"name": "read_file", "args": {"Path": json.dumps(str(ckpt_path))}}],
+                },
+                {
+                    "step_index": 2,
+                    "type": "PLANNER_RESPONSE",
+                    "content": "Reading non-contract test source",
+                    "tool_calls": [{"name": "read_file", "args": {"Path": json.dumps(str(test_src))}}],
+                },
+                {
+                    "step_index": 3,
+                    "type": "GENERIC",
+                    "content": (
+                        "Showing lines 1-2 of 2\n"
+                        f"1: <!-- agy-source-sessions: {foreign_test_uuid} -->\n"
+                        "2: # fake test fixture\n"
+                    ),
+                },
+                {
+                    "step_index": 4,
+                    "type": "GENERIC",
+                    "content": "Created the following subagent:\n" + json.dumps({"conversationId": reviewer_id, "role": "Reviewer"}),
+                },
+            ])
+            for cid in (reviewer_id, extra_id, foreign_test_uuid, coll_a, coll_b):
+                _write_transcript(brain, cid, [{"step_index": 1, "type": "PLANNER_RESPONSE", "content": f"session {cid[:8]}"}])
+
+            # 8-char short code for both --conversation-id and --extra-ids
+            proc = _run_py(
+                DIGEST_SCRIPT,
+                "--conversation-id",
+                "40404040",
+                "--extra-ids",
+                "60606060",
+                "--brain-root",
+                str(brain),
+                "--output-dir",
+                str(out_dir),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["conversation_id"], exec2_id)
+            self.assertEqual(data["upstream_ids"], sorted([plan_id, exec1_id]))
+            self.assertEqual(data["child_ids"], sorted([scout_id, reviewer_id, extra_id]))
+            self.assertNotIn(foreign_test_uuid, data["upstream_ids"])
+            self.assertNotIn(foreign_test_uuid, data["child_ids"])
+
+            roles_by_id = {f["conv_id"]: f["role"] for f in data["files"]}
+            names_by_id = {f["conv_id"]: Path(f["path"]).name for f in data["files"]}
+            self.assertEqual(roles_by_id[exec2_id], "main")
+            self.assertEqual(roles_by_id[plan_id], "upstream")
+            self.assertEqual(roles_by_id[exec1_id], "upstream")
+            self.assertEqual(roles_by_id[scout_id], "child")
+            self.assertEqual(roles_by_id[reviewer_id], "child")
+            self.assertEqual(roles_by_id[extra_id], "child")
+            self.assertTrue(names_by_id[exec2_id].startswith("main-"))
+            self.assertTrue(names_by_id[plan_id].startswith("upstream-"))
+            self.assertTrue(names_by_id[scout_id].startswith("child-"))
+
+            # Short code collision returns exit 2 + fix + candidates
+            p_coll = _run_py(DIGEST_SCRIPT, "--conversation-id", "deadbeef", "--brain-root", str(brain))
+            self.assertEqual(p_coll.returncode, 2)
+            d_coll = json.loads(p_coll.stdout)
+            self.assertTrue(d_coll.get("fix"))
+            self.assertEqual(d_coll.get("candidates"), [coll_a, coll_b])
+
+            # Missing extra short code returns exit 2 + fix
+            p_bad_extra = _run_py(
+                DIGEST_SCRIPT,
+                "--conversation-id",
+                "40404040",
+                "--extra-ids",
+                "00000000",
+                "--brain-root",
+                str(brain),
+            )
+            self.assertEqual(p_bad_extra.returncode, 2)
+            self.assertTrue(json.loads(p_bad_extra.stdout).get("fix"))
+
     def test_zero_legacy_extract_friction_refs(self) -> None:
         legacy_name = "extract_" + "friction.py"
         self.assertFalse((REPO_ROOT / "skills" / "swarm-retro" / "scripts" / legacy_name).exists())
