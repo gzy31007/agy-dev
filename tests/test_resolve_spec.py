@@ -159,6 +159,25 @@ class ResolveSpecTests(unittest.TestCase):
             d_bad_slug = json.loads(p_bad_slug.stdout)
             self.assertEqual([c["ref"] for c in d_bad_slug.get("candidates", [])], ["cafebabe/alpha", "cafebabe/beta"])
 
+    def test_checkpoint_only_session_lists_checkpoint_candidate_on_bare_short_code(self) -> None:
+        ckpt_only_id = "fedcba98-1111-4111-8111-111111111111"
+        with tempfile.TemporaryDirectory() as td:
+            brain = Path(td) / "brain"
+            ckpt_path = brain / ckpt_only_id / "scratch" / "checkpoint.md"
+            ckpt_path.parent.mkdir(parents=True)
+            ckpt_path.write_text(f"<!-- agy-source-sessions: {ckpt_only_id} -->\n# Checkpoint Only\n", encoding="utf-8")
+
+            p_bare = _run_py(RESOLVE_SCRIPT, "--ref", "fedcba98", "--brain-root", str(brain))
+            self.assertEqual(p_bare.returncode, 2)
+            d_bare = json.loads(p_bare.stdout)
+            self.assertTrue(d_bare.get("fix"))
+            self.assertEqual([c["ref"] for c in d_bare.get("candidates", [])], ["fedcba98/checkpoint"])
+            self.assertEqual(Path(d_bare["candidates"][0]["path"]), ckpt_path.resolve())
+
+            p_explicit = _run_py(RESOLVE_SCRIPT, "--ref", "fedcba98/checkpoint", "--brain-root", str(brain))
+            self.assertEqual(p_explicit.returncode, 0, p_explicit.stdout + p_explicit.stderr)
+            self.assertEqual(Path(json.loads(p_explicit.stdout)["path"]), ckpt_path.resolve())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -767,6 +767,53 @@ class DigestTranscriptTests(unittest.TestCase):
             self.assertEqual(p_bad_extra.returncode, 2)
             self.assertTrue(json.loads(p_bad_extra.stdout).get("fix"))
 
+    def test_deleted_spec_falls_back_to_transcript_read_output(self) -> None:
+        plan_id = "70707070-1111-4111-8111-111111111111"
+        exec_id = "80808080-2222-4222-8222-222222222222"
+        with tempfile.TemporaryDirectory() as td:
+            brain = Path(td) / "brain"
+            out_dir = Path(td) / "out"
+            deleted_spec_path = brain / plan_id / "spec.md"
+
+            _write_transcript(brain, plan_id, [
+                {"step_index": 1, "type": "USER_INPUT", "content": "/agy-dev:to-spec"},
+            ])
+            _write_transcript(brain, exec_id, [
+                {
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "content": "Reading spec that was later deleted from disk",
+                    "tool_calls": [{"name": "read_file", "args": {"Path": json.dumps(str(deleted_spec_path))}}],
+                },
+                {
+                    "step_index": 2,
+                    "type": "GENERIC",
+                    "content": (
+                        "Showing lines 1-3 of 3\n"
+                        f"<!-- agy-source-sessions: {plan_id} -->\n"
+                        "# Deleted Plan Spec\n"
+                    ),
+                },
+            ])
+            self.assertFalse(deleted_spec_path.exists())
+
+            proc = _run_py(
+                DIGEST_SCRIPT,
+                "--conversation-id",
+                "80808080",
+                "--brain-root",
+                str(brain),
+                "--output-dir",
+                str(out_dir),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["conversation_id"], exec_id)
+            self.assertEqual(data["upstream_ids"], [plan_id])
+            roles_by_id = {f["conv_id"]: f["role"] for f in data["files"]}
+            self.assertEqual(roles_by_id[exec_id], "main")
+            self.assertEqual(roles_by_id[plan_id], "upstream")
+
     def test_zero_legacy_extract_friction_refs(self) -> None:
         legacy_name = "extract_" + "friction.py"
         self.assertFalse((REPO_ROOT / "skills" / "swarm-retro" / "scripts" / legacy_name).exists())

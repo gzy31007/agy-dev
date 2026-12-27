@@ -120,7 +120,8 @@ def _resolve_spec_in_conv_dir(conv_dir: Path, conv_id: str, slug: str | None) ->
             for p in slug_specs
         ]
         return None, candidates, f"multiple spec files found under session {conv_id}; specify <short>/<slug>"
-    return None, [], f"no spec.md or <slug>-spec.md found under session {conv_id}"
+    available = _list_spec_candidates(conv_dir, conv_id)
+    return None, available, f"no spec.md or <slug>-spec.md found under session {conv_id}"
 
 
 def _list_spec_candidates(conv_dir: Path, conv_id: str) -> list[dict[str, str]]:
