@@ -51,6 +51,7 @@ TIMESTAMP_LINE_RE = re.compile(r"^(?:Created At|Completed At):\s*[^\n]*\n?", re.
 FILE_OR_SEARCH_HEAD_RE = re.compile(
     r"^(?:Showing lines \d+-\d+ of \d+|Partial read \(lines \d+-\d+ of \d+\)|## Query \d+ \[[^\]]+\])"
 )
+ASK_ANSWER_HEAD_RE = re.compile(r"^(?:(?i:Duration):[ \t]*[^\r\n]*(?:\r?\n)+)?A1:(?:[ \t]|\r?\n|$)")
 CMD_EXIT_RE = re.compile(r"(?:^|\n)(?:Command exited with code (\d+)|\[FAIL \(exit (\d+)\)\])")
 STRUCTURAL_FAIL_RE = re.compile(
     r"(?:^|\n)(?:"
@@ -479,6 +480,15 @@ def _summarize_tool_calls(tool_calls: list) -> tuple[list[str], list[str]]:
         elif name == "invoke_subagent":
             role = _decode_tool_text(args.get("Role") or args.get("TypeName") or "")
             tags.append(f"{name}({role})" if role else name)
+        elif name == "ask_question":
+            detail = _extract_arg_items(
+                args.get("questions"),
+                ("question",),
+                is_path=False,
+                max_items=4,
+                max_chars=180,
+            )
+            tags.append(f"{name}({detail})" if detail else name)
         elif name == "finish":
             raw_res = args.get("result")
             if raw_res is None:
@@ -546,15 +556,21 @@ def _format_entry(obj: dict) -> str | None:
     error = _sanitize_text(str(obj.get("error") or "")).strip()
     exit_code = obj.get("exit_code")
     is_file_or_search = bool(FILE_OR_SEARCH_HEAD_RE.match(body))
+    is_ask_answer = (
+        entry_type == "GENERIC"
+        and exit_code is None
+        and not is_file_or_search
+        and bool(ASK_ANSWER_HEAD_RE.match(body))
+    )
 
-    if exit_code is None and not is_file_or_search:
+    if exit_code is None and not is_file_or_search and not is_ask_answer:
         m_exit = CMD_EXIT_RE.search(body)
         if m_exit:
             exit_code = int(m_exit.group(1) or m_exit.group(2))
 
     has_nonzero_exit = isinstance(exit_code, int) and exit_code != 0
     has_bad_status = bool(status) and status not in ("DONE", "OK", "RUNNING")
-    has_struct_fail = not is_file_or_search and bool(STRUCTURAL_FAIL_RE.search(body))
+    has_struct_fail = not is_file_or_search and not is_ask_answer and bool(STRUCTURAL_FAIL_RE.search(body))
 
     if error or has_nonzero_exit or has_bad_status or has_struct_fail:
         meta: list[str] = [entry_type, "ERROR"]
@@ -571,6 +587,8 @@ def _format_entry(obj: dict) -> str | None:
 
     if not body:
         return None
+    if is_ask_answer:
+        return f"## {step_label} [ASK_ANSWER]\n{_truncate_head_tail(body, MAX_USER_CHARS)}"
     if len(body) <= MAX_STUB_CHARS:
         one_line = " ".join(body.split())
         return f"- {step_label} [{entry_type}]: {one_line}"

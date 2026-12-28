@@ -814,6 +814,117 @@ class DigestTranscriptTests(unittest.TestCase):
             self.assertEqual(roles_by_id[exec_id], "main")
             self.assertEqual(roles_by_id[plan_id], "upstream")
 
+    def test_preserves_ask_question_titles_and_long_answers(self) -> None:
+        conv_id = "f1f1f1f1-1111-4111-8111-111111111111"
+        questions_json = json.dumps([
+            {"question": "是否启用默认上下文轻注入", "options": ["(Recommended) 启用", "跳过"]},
+            {"question": "带图子目录如何导入资料库", "options": ["(Recommended) 整体作为资料包", "逐文件拆开"]},
+            {"question": "等待态反馈粒度偏好", "options": ["(Recommended) 极简阶段微词", "详细进度日志"]},
+        ], ensure_ascii=False)
+        truncated_questions = '[{"question":"截断参数降级提取测试","options":["(Recommended) 确认'
+        long_answer = (
+            "Duration: 7m6s\n"
+            "A1: (Recommended) 启用默认上下文轻注入，并避免重复注入已选笔记内容，同时在输入框下方保持可随时关闭的轻提示\n"
+            "A2: (Recommended) 整体作为资料包导入，同时保留图片与文字的相对引用路径不丢失，方便后续章节直接复用原文配图\n"
+            "A3: (Recommended) 极简阶段微词提示即可，不要在侧边栏刷屏展示冗长日志或技术堆栈\n"
+            "Verify failed on previous run\n"
+            "Command exited with code 1."
+        )
+        self.assertGreater(len(long_answer), 180)
+        huge_answer = (
+            "Duration: 9m12s\n"
+            "A1: HEAD_ASK_MARKER " + ("用户详细自定义补充说明。" * 180) + " TAIL_ASK_MARKER"
+        )
+        self.assertGreater(len(huge_answer), 1500)
+        with tempfile.TemporaryDirectory() as td:
+            brain = Path(td) / "brain"
+            out_dir = Path(td) / "out"
+            _write_transcript(brain, conv_id, [
+                {
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "content": "请确认 D5~D7。",
+                    "tool_calls": [
+                        {"name": "ask_question", "args": {"questions": questions_json}},
+                    ],
+                },
+                {
+                    "step_index": 2,
+                    "type": "GENERIC",
+                    "content": f"Created At: 2026-12-28T10:00:00Z\n{long_answer}",
+                },
+                {
+                    "step_index": 3,
+                    "type": "GENERIC",
+                    "exit_code": 0,
+                    "content": "A1: command stdout should not be misclassified as ask_question answer " + ("x" * 220),
+                },
+                {
+                    "step_index": 4,
+                    "type": "GENERIC",
+                    "content": "Duration: 2s - task a1: failed\nCommand exited with code 1.\nEncountered error: boom",
+                },
+                {
+                    "step_index": 5,
+                    "type": "GENERIC",
+                    "content": "a1: note\nEncountered error: lowercase prefix failure",
+                },
+                {
+                    "step_index": 6,
+                    "type": "GENERIC",
+                    "status": "FAILED",
+                    "error": "ask_question rpc failed",
+                    "content": "Duration: 1s\nA1: partial reply",
+                },
+                {
+                    "step_index": 7,
+                    "type": "PLANNER_RESPONSE",
+                    "content": "截断参数测试。",
+                    "tool_calls": [
+                        {"name": "ask_question", "args": {"questions": truncated_questions}},
+                    ],
+                },
+                {
+                    "step_index": 8,
+                    "type": "GENERIC",
+                    "content": huge_answer,
+                },
+            ])
+            proc = _run_py(
+                DIGEST_SCRIPT,
+                "--conversation-id",
+                conv_id,
+                "--brain-root",
+                str(brain),
+                "--output-dir",
+                str(out_dir),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            main_md = Path(data["files"][0]["path"]).read_text(encoding="utf-8")
+
+            self.assertIn("ask_question(是否启用默认上下文轻注入, 带图子目录如何导入资料库, 等待态反馈粒度偏好)", main_md)
+            self.assertIn("ask_question(截断参数降级提取测试)", main_md)
+            self.assertIn("## Step 2 [ASK_ANSWER]", main_md)
+            self.assertNotIn("## Step 2 [GENERIC ERROR", main_md)
+            self.assertIn("A1: (Recommended) 启用默认上下文轻注入", main_md)
+            self.assertIn("A2: (Recommended) 整体作为资料包导入", main_md)
+            self.assertIn("A3: (Recommended) 极简阶段微词提示即可", main_md)
+            self.assertIn("Verify failed on previous run", main_md)
+            self.assertIn("Command exited with code 1.", main_md)
+            self.assertNotIn("## Step 3 [ASK_ANSWER]", main_md)
+            self.assertIn("- Step 3 [GENERIC]:", main_md)
+            self.assertIn("## Step 4 [GENERIC ERROR exit=1]", main_md)
+            self.assertNotIn("## Step 4 [ASK_ANSWER]", main_md)
+            self.assertIn("## Step 5 [GENERIC ERROR]", main_md)
+            self.assertNotIn("## Step 5 [ASK_ANSWER]", main_md)
+            self.assertIn("## Step 6 [GENERIC ERROR status=FAILED]", main_md)
+            self.assertNotIn("## Step 6 [ASK_ANSWER]", main_md)
+            self.assertIn("## Step 8 [ASK_ANSWER]", main_md)
+            self.assertIn("HEAD_ASK_MARKER", main_md)
+            self.assertIn("TAIL_ASK_MARKER", main_md)
+            self.assertIn("[truncated ", main_md)
+
     def test_zero_legacy_extract_friction_refs(self) -> None:
         legacy_name = "extract_" + "friction.py"
         self.assertFalse((REPO_ROOT / "skills" / "swarm-retro" / "scripts" / legacy_name).exists())
