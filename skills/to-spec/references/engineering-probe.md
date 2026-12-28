@@ -42,5 +42,5 @@
 
 ## 卫生底线
 
-- 临时 `spec.md` 严禁写入目标代码仓工作树，保持 `git status --porcelain` 洁净。
+- 研发契约统一经 `scripts/spec_cli.py init` 落盘至集中 Spec 目录（`AGY_SPEC_ROOT` 或 `~/.agy-specs/<project>/`），严禁写入目标业务代码仓工作树，保持 `git status --porcelain` 洁净。
 - 实跑命令须以仓库真实配置文件为依据，不凭习惯假设测试框架或构建工具。

@@ -10,6 +10,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+_SHARED_SCRIPTS = Path(__file__).resolve().parents[3] / "scripts"
+if str(_SHARED_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SHARED_SCRIPTS))
+
+import spec_hub  # noqa: E402
+
 try:
     import tomllib
 except ModuleNotFoundError:  # Python 3.10 fallback
@@ -268,9 +274,54 @@ def preflight_ship(
     tag: str | None = None,
     reviewed_sha: str | None = None,
     max_files: int = 50,
+    spec_ref: str | None = None,
+    spec_root: Path | None = None,
+    brain_root: Path | None = None,
 ) -> dict:
     blockers: list[dict[str, str]] = []
     warnings: list[str] = []
+    spec_summary: dict[str, object] | None = None
+    effective_reviewed_sha = reviewed_sha
+
+    if spec_ref and spec_ref.strip():
+        spec_info, spec_err = spec_hub.resolve_spec(
+            spec_ref,
+            spec_root=spec_root,
+            brain_root=brain_root,
+            cwd=cwd,
+        )
+        if spec_err is not None or spec_info is None:
+            blockers.append(
+                {
+                    "code": "SPEC_NOT_FOUND",
+                    "message": str((spec_err or {}).get("error") or f"Failed to resolve Spec '{spec_ref}'."),
+                    "fix": str((spec_err or {}).get("fix") or "Verify the --spec reference and retry."),
+                }
+            )
+        elif spec_info.get("kind") == "detail":
+            main_id = str(spec_info.get("main_spec_id") or "")
+            blockers.append(
+                {
+                    "code": "DETAIL_SPEC_NOT_SHIPPABLE",
+                    "message": f"Detail page '{spec_ref}' cannot be shipped independently; detail pages share the main Spec lifecycle.",
+                    "fix": f"Pass the main Spec ID instead: --spec {main_id}" if main_id else "Pass the main Spec ID instead.",
+                }
+            )
+        else:
+            spec_reviewed = str(spec_info.get("reviewed_sha") or "").strip()
+            if not effective_reviewed_sha and spec_reviewed:
+                effective_reviewed_sha = spec_reviewed
+            for w in spec_info.get("warnings", []):
+                warnings.append(str(w))
+            spec_summary = {
+                "spec_id": spec_info.get("spec_id", ""),
+                "path": spec_info.get("path", ""),
+                "status": spec_info.get("status", ""),
+                "reviewed_sha": spec_reviewed,
+                "unresolved_questions": int(spec_info.get("unresolved_questions") or 0),
+                "draft_details": [str(d.get("topic") or "") for d in spec_info.get("draft_details", [])],
+                "details_count": len(spec_info.get("details", [])),
+            }
 
     if max_files < 0:
         return {
@@ -281,6 +332,20 @@ def preflight_ship(
                     "code": "INVALID_MAX_FILES",
                     "message": f"Invalid --max-files value '{max_files}'; must be >= 0.",
                     "fix": "Pass a non-negative integer for --max-files (use 0 for unlimited).",
+                }
+            ],
+            "warnings": [],
+        }
+
+    if not cwd.is_dir():
+        return {
+            "status": "BLOCKED",
+            "mode": mode,
+            "blockers": [
+                {
+                    "code": "INVALID_CWD",
+                    "message": f"Directory does not exist: {cwd}",
+                    "fix": "Pass an existing Git repository directory for --cwd.",
                 }
             ],
             "warnings": [],
@@ -533,11 +598,11 @@ def preflight_ship(
                 }
             )
 
-    if reviewed_sha:
-        rev_verify = _run_git(repo_root, "rev-parse", "--verify", "--quiet", f"{reviewed_sha}^{{commit}}")
+    if effective_reviewed_sha:
+        rev_verify = _run_git(repo_root, "rev-parse", "--verify", "--quiet", f"{effective_reviewed_sha}^{{commit}}")
         if rev_verify.returncode != 0:
             warnings.append(
-                f"Reviewed SHA '{reviewed_sha}' could not be resolved as a valid commit; verify the review baseline."
+                f"Reviewed SHA '{effective_reviewed_sha}' could not be resolved as a valid commit; verify the review baseline."
             )
         else:
             resolved_reviewed_sha = rev_verify.stdout.strip()
@@ -619,13 +684,14 @@ def preflight_ship(
         "tag": tag,
         "remotes": remotes,
         "gh_available": gh_available,
+        "spec": spec_summary,
         "blockers": blockers,
         "warnings": warnings,
     }
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Preflight checker for swarm-ship.")
+    ap = argparse.ArgumentParser(description="Preflight checker and post-ship Spec recorder for swarm-ship.")
     ap.add_argument("--cwd", default=".", help="Target repository directory.")
     ap.add_argument("--mode", choices=("merge", "release", "pr"), default="merge", help="Ship mode.")
     ap.add_argument("--base", default=None, help="Explicit base branch name (defaults to auto-detect).")
@@ -633,8 +699,23 @@ def main() -> int:
     ap.add_argument(
         "--reviewed-sha",
         default=None,
-        help="Optional last blind-reviewed commit SHA; warns if unreviewed commits exist between it and HEAD.",
+        help="Optional last blind-reviewed commit SHA (overrides --spec reviewed_sha when both are set).",
     )
+    ap.add_argument(
+        "--spec",
+        default=None,
+        help="Optional Spec ref (8-char ID, slug, or path) to auto-load latest reviewed_sha and check annotation/draft warnings.",
+    )
+    ap.add_argument("--spec-root", default="", help="Optional explicit centralized Spec root directory.")
+    ap.add_argument("--brain-root", default="", help="Optional explicit AGY brain directory.")
+    ap.add_argument(
+        "--record-ship",
+        action="store_true",
+        help="Record completed ship outcome (SHA/tag/PR) back to --spec and exit.",
+    )
+    ap.add_argument("--shipped", default="", help="Shipped commit SHA, tag, or PR URL for --record-ship.")
+    ap.add_argument("--note", default="", help="Concise ship summary note for --record-ship.")
+    ap.add_argument("--session-id", default="", help="Override current conversation UUID for --record-ship.")
     ap.add_argument(
         "--max-files",
         type=int,
@@ -642,14 +723,64 @@ def main() -> int:
         help="Maximum changed_files entries to emit before truncating (0 for unlimited; default 50).",
     )
     args = ap.parse_args()
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+    cwd = Path(args.cwd).resolve()
+    spec_root = Path(args.spec_root).expanduser() if args.spec_root.strip() else None
+    brain_root = Path(args.brain_root).expanduser() if args.brain_root.strip() else None
+
+    if args.record_ship:
+        if not args.spec or not args.spec.strip():
+            payload = {
+                "error": "missing --spec for --record-ship",
+                "fix": "Pass --spec <8-char-id-or-path> alongside --record-ship.",
+            }
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            return 2
+        if not cwd.is_dir():
+            payload = {
+                "error": f"directory does not exist: {cwd}",
+                "code": "INVALID_CWD",
+                "fix": "Pass an existing repository directory for --cwd.",
+            }
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            return 2
+        shipped_val = args.shipped.strip() or (args.tag or "").strip()
+        branch_val = (args.base or "").strip()
+        top = _run_git(cwd, "rev-parse", "--show-toplevel")
+        if top.returncode == 0:
+            repo_root = Path(top.stdout.strip()).resolve()
+            if not shipped_val:
+                shipped_val = _run_git(repo_root, "rev-parse", "--short=8", "HEAD").stdout.strip()
+            if not branch_val:
+                branch_val = _run_git(repo_root, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip()
+        rec_res, rec_err = spec_hub.record_entry(
+            ref=args.spec,
+            stage="ship",
+            branch=branch_val,
+            shipped=shipped_val,
+            note=args.note,
+            session_id=args.session_id.strip() or None,
+            spec_root=spec_root,
+            brain_root=brain_root,
+            cwd=cwd,
+        )
+        if rec_err is not None:
+            print(json.dumps(rec_err, ensure_ascii=False, indent=2))
+            return 2
+        print(json.dumps(rec_res, ensure_ascii=False, indent=2))
+        return 0
 
     result = preflight_ship(
-        Path(args.cwd).resolve(),
+        cwd,
         mode=args.mode,
         base=args.base,
         tag=args.tag,
         reviewed_sha=args.reviewed_sha,
         max_files=args.max_files,
+        spec_ref=args.spec,
+        spec_root=spec_root,
+        brain_root=brain_root,
     )
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result["status"] == "READY" else 2

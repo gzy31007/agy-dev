@@ -15,10 +15,16 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DIGEST_SCRIPT = REPO_ROOT / "skills" / "swarm-retro" / "scripts" / "digest_transcript.py"
 
 
-def _run_py(script: Path, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+def _run_py(
+    script: Path,
+    *args: str,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, str(script), *args],
         cwd=str(cwd or REPO_ROOT),
+        env=env,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -924,6 +930,149 @@ class DigestTranscriptTests(unittest.TestCase):
             self.assertIn("HEAD_ASK_MARKER", main_md)
             self.assertIn("TAIL_ASK_MARKER", main_md)
             self.assertIn("[truncated ", main_md)
+
+    def test_spec_mode_gathers_full_chain_excludes_retro_and_linked_specs_and_supports_since_last_retro(self) -> None:
+        spec_hub_script = REPO_ROOT / "scripts" / "spec_hub.py"
+        old_spec_sess = "01010101-1111-4111-8111-111111111111"
+        grill_sess = "11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        detail_sess = "22222222-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        detail_child = "22222222-cccc-4ccc-8ccc-cccccccccccc"
+        run1_sess = "33333333-dddd-4ddd-8ddd-dddddddddddd"
+        run1_child = "33333333-eeee-4eee-8eee-eeeeeeeeeeee"
+        retro1_sess = "44444444-ffff-4fff-8fff-ffffffffffff"
+        rework_sess = "55555555-1111-4111-8111-111111111111"
+        current_retro_sess = "66666666-2222-4222-8222-222222222222"
+
+        with tempfile.TemporaryDirectory() as td:
+            real_home = Path(td)
+            prof3_home = real_home / ".agy-profiles" / "3"
+            prof2_brain = real_home / ".agy-profiles" / "2" / ".gemini" / "antigravity-cli" / "brain"
+            prof3_brain = prof3_home / ".gemini" / "antigravity-cli" / "brain"
+            prof3_home.mkdir(parents=True)
+            work_dir = real_home / "retro-proj"
+            work_dir.mkdir()
+
+            base_env = {
+                k: v
+                for k, v in os.environ.items()
+                if k not in ("AGY_SPEC_ROOT", "ANTIGRAVITY_BRAIN_ROOT", "ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_ROOT_CONVERSATION_ID")
+            }
+            base_env["HOME"] = str(prof3_home)
+
+            def _env_for(cid: str, rid: str | None = None) -> dict[str, str]:
+                return {**base_env, "ANTIGRAVITY_CONVERSATION_ID": cid, "ANTIGRAVITY_ROOT_CONVERSATION_ID": rid or cid}
+
+            # Create an OLD linked Spec (cross-generation, must NEVER leak into new Spec retro)
+            p_old = _run_py(spec_hub_script, "init", "--cwd", str(work_dir), "--slug", "old-gen", env=_env_for(old_spec_sess))
+            self.assertEqual(p_old.returncode, 0, p_old.stdout + p_old.stderr)
+            old_id = json.loads(p_old.stdout)["spec_id"]
+            old_path = json.loads(p_old.stdout)["path"]
+
+            # Create NEW Spec linked to old Spec
+            p_new = _run_py(
+                spec_hub_script, "init", "--cwd", str(work_dir), "--slug", "new-gen", "--link", old_id, "--rel", "extends", env=_env_for(grill_sess)
+            )
+            self.assertEqual(p_new.returncode, 0, p_new.stdout + p_new.stderr)
+            new_id = json.loads(p_new.stdout)["spec_id"]
+            new_path = json.loads(p_new.stdout)["path"]
+
+            # Add detail page & finalize from detail_sess
+            _run_py(spec_hub_script, "detail", "--main", new_id, "--topic", "schema", env=_env_for(grill_sess))
+            _run_py(spec_hub_script, "detail-done", "--ref", f"{new_id}/details/schema", "--note", "schema locked", env=_env_for(detail_sess))
+            # Record run1 -> retro1 -> rework
+            _run_py(spec_hub_script, "record", "--ref", new_id, "--stage", "run", "--reviewed-sha", "12345678", env=_env_for(run1_sess))
+            p_r1 = _run_py(
+                DIGEST_SCRIPT, "--record-retro", "--spec", new_id, "--note", "first retro", "--cwd", str(work_dir), env=_env_for(retro1_sess)
+            )
+            self.assertEqual(p_r1.returncode, 0, p_r1.stdout + p_r1.stderr)
+            # Confirm retro1_sess was NOT added to line 1 agy-source-sessions
+            self.assertNotIn(retro1_sess, json.loads(p_r1.stdout)["source_sessions"])
+            _run_py(spec_hub_script, "record", "--ref", new_id, "--stage", "rework", "--note", "post-retro rework", env=_env_for(rework_sess))
+
+            # Place transcripts across BOTH profile 2 and profile 3 to verify multi-profile normalization
+            _write_transcript(prof2_brain, old_spec_sess, [{"step_index": 1, "type": "USER_INPUT", "content": "old gen"}])
+            _write_transcript(prof2_brain, grill_sess, [
+                {
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "content": "Reading linked old spec for anchor context",
+                    "tool_calls": [{"name": "read_file", "args": {"Path": json.dumps(old_path)}}],
+                }
+            ])
+            _write_transcript(prof3_brain, detail_sess, [
+                {"step_index": 1, "type": "GENERIC", "content": "Created the following subagent:\n" + json.dumps({"conversationId": detail_child})}
+            ])
+            _write_transcript(prof3_brain, detail_child, [{"step_index": 1, "type": "PLANNER_RESPONSE", "content": "detail scout"}])
+            _write_transcript(prof2_brain, run1_sess, [
+                {"step_index": 1, "type": "GENERIC", "content": "Created the following subagent:\n" + json.dumps({"conversationId": run1_child})}
+            ])
+            _write_transcript(prof2_brain, run1_child, [{"step_index": 1, "type": "PLANNER_RESPONSE", "content": "code reviewer"}])
+            _write_transcript(prof3_brain, retro1_sess, [{"step_index": 1, "type": "USER_INPUT", "content": "retro1"}])
+            # rework_sess reads current spec.md (realistic workflow) -> must NOT resurrect pre-retro sessions under --since-last-retro
+            _write_transcript(prof3_brain, rework_sess, [
+                {"step_index": 1, "type": "USER_INPUT", "content": "rework round"},
+                {
+                    "step_index": 2,
+                    "type": "PLANNER_RESPONSE",
+                    "content": "Reading current spec.md before rework",
+                    "tool_calls": [{"name": "read_file", "args": {"Path": json.dumps(new_path)}}],
+                },
+            ])
+            _write_transcript(prof3_brain, current_retro_sess, [{"step_index": 1, "type": "USER_INPUT", "content": "current retro"}])
+
+            # 1. Full --spec retro from current_retro_sess
+            p_full = _run_py(DIGEST_SCRIPT, "--spec", new_id, "--cwd", str(work_dir), env=_env_for(current_retro_sess))
+            self.assertEqual(p_full.returncode, 0, p_full.stdout + p_full.stderr)
+            full_data = json.loads(p_full.stdout)
+            all_ids = {f["conv_id"] for f in full_data["files"]}
+            self.assertEqual(all_ids, {grill_sess, detail_sess, detail_child, run1_sess, run1_child, rework_sess})
+            # Strictly excludes old linked Spec, previous retro1, and current retro session
+            for forbidden in (old_spec_sess, retro1_sess, current_retro_sess):
+                self.assertNotIn(forbidden, all_ids)
+
+            # 2. --since-last-retro gathers only rework_sess (after retro1)
+            p_inc = _run_py(
+                DIGEST_SCRIPT, "--spec", new_id, "--since-last-retro", "--cwd", str(work_dir), env=_env_for(current_retro_sess)
+            )
+            self.assertEqual(p_inc.returncode, 0, p_inc.stdout + p_inc.stderr)
+            inc_data = json.loads(p_inc.stdout)
+            self.assertTrue(inc_data["since_last_retro"])
+            self.assertEqual({f["conv_id"] for f in inc_data["files"]}, {rework_sess})
+
+            # 3. Direct retro on detail page is rejected with exit 2 and fix pointing to main Spec ID
+            p_det = _run_py(
+                DIGEST_SCRIPT, "--spec", f"{new_id}/details/schema", "--cwd", str(work_dir), env=_env_for(current_retro_sess)
+            )
+            self.assertEqual(p_det.returncode, 2)
+            det_err = json.loads(p_det.stdout)
+            self.assertIn(new_id, det_err.get("fix", ""))
+
+            # 4. Subagent blocked from --record-retro with explicit code + fix
+            p_sub = _run_py(
+                DIGEST_SCRIPT,
+                "--record-retro",
+                "--spec",
+                new_id,
+                "--note",
+                "illegal",
+                "--cwd",
+                str(work_dir),
+                env=_env_for("77777777-3333-4333-8333-333333333333", rid=current_retro_sess),
+            )
+            self.assertEqual(p_sub.returncode, 2)
+            sub_err = json.loads(p_sub.stdout)
+            self.assertEqual(sub_err.get("code"), "SUBAGENT_WRITE_FORBIDDEN")
+            self.assertTrue(sub_err.get("fix"))
+
+            # 5. --record-retro preserves shipped status and [!SUCCESS] top callout
+            _run_py(spec_hub_script, "record", "--ref", new_id, "--stage", "ship", "--shipped", "v1.2.3", env=_env_for(rework_sess))
+            p_r2 = _run_py(
+                DIGEST_SCRIPT, "--record-retro", "--spec", new_id, "--note", "post-ship retro", "--cwd", str(work_dir), env=_env_for(current_retro_sess)
+            )
+            self.assertEqual(p_r2.returncode, 0, p_r2.stdout + p_r2.stderr)
+            r2_data = json.loads(p_r2.stdout)
+            self.assertEqual(r2_data["spec_status"], "shipped")
+            self.assertIn("> [!SUCCESS] 已交付", Path(new_path).read_text(encoding="utf-8"))
 
     def test_zero_legacy_extract_friction_refs(self) -> None:
         legacy_name = "extract_" + "friction.py"

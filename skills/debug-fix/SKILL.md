@@ -11,6 +11,7 @@ disable-model-invocation: true
 ## Workflow
 
 1. **线索收拢与最小稳定复现**（阶段一：零正式改码）：
+   - 若用户同时传入既有 `Spec: <ref>`，先经 `scripts/spec_cli.py resolve --ref <ref>` 只读获取关联设计背景与已锁定不变量（无 Spec 时跳过，零强制建 Spec）。
    - 严格依据报错人提供的真实症状、完整堆栈、日志、截图与异常触发路径构造最小稳定复现；严禁拿项目 `VERIFICATION.md` 的常规冒烟套路框定排查方向，仅在缺少启动或测试入口时借阅其中的环境准备说明。
    - **先查签名再写复现、输出限流防截断**：编写任何临时复现命令或脚本前，先只读核查目标函数/类的真实签名与参数约束，避免盲猜参数报错；探查脚本控制输出行数并显式使用 `errors="replace"` 安全解码，防止编码异常或刷屏截断。
    - 复杂故障形态、信息不全止损清单、临时探针还原守则及长日志降噪外包（派只读 `agy-scout` 提炼调用链或日志线索）按需读取 `references/debug-playbook.md`。无法稳定复现时强制止损追问最小缺失线索，严禁凭猜测改码。
@@ -43,11 +44,13 @@ disable-model-invocation: true
 
 5. **防改坏回归与收尾交接**：
    - 核对项目 `VERIFICATION.md` 快速机械门禁与高风险不变量（如有），Python 命令附带 `PYTHONDONTWRITEBYTECODE=1` 并确保工作树洁净。
-   - 向用户汇报根因结论、同源排查结果、改动文件、复现前后证据与分支状态，提示可由 `/agy-dev:swarm-ship` 合入或发版；若暴露验收盲区，收尾顺口提示按需运行 `/agy-dev:create-verification` 补全剧本（严禁越权自动修改 `VERIFICATION.md`）；若过程经历返工或熔断，末尾仅单行输出 `Retro: <8位短码>` 并提示在干净新会话运行 `/agy-dev:swarm-retro`。
+   - 若入口传入了既有 `Spec: <ref>` 且修复已通过复审，由主会话运行 `scripts/spec_cli.py record --ref <id> --stage fix --branch <分支> --reviewed-sha <8位SHA> --note "<根因与修复摘要>"` 回签底部交接区（严禁改写人类正文）。
+   - 向用户汇报根因结论、同源排查结果、改动文件、复现前后证据与分支状态，提示可由 `/agy-dev:swarm-ship` 合入或发版；若暴露验收盲区，收尾顺口提示按需运行 `/agy-dev:create-verification` 补全剧本（严禁越权自动修改 `VERIFICATION.md`）；若过程经历返工或熔断，带 Spec 提示运行 `/agy-dev:swarm-retro Spec: <8位id>`，无 Spec 时末尾仅单行输出 `Retro: <8位短码>` 并提示运行 `/agy-dev:swarm-retro`。
 
-## On-Demand References
+## On-Demand References & Scripts
 
 - 读取 `references/debug-playbook.md`：执行命令行/后端/前端/并发类故障复现、信息不全止损提问、临时探针还原与输出降噪外包，以及独立防退化复审时按需加载。
+- 运行 `scripts/spec_cli.py`：当入口携带既有 `Spec: <ref>` 时用于只读 `resolve` 历史上下文，并在修复复审通过后由主会话调用 `record --stage fix` 回签（加 `PYTHONDONTWRITEBYTECODE=1`，无 Spec 时跳过）。
 
 ## Gotchas
 

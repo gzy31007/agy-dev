@@ -5,7 +5,7 @@
 
 ## 1. 仓库规范快扫与分支基线
 
-1. **契约与规范锁定**：若上下文含 `Spec: <ref>`（8 位短码、`<短码>/<slug>`、UUID 或路径），先运行 `scripts/resolve_spec.py --ref <ref>` 定位本地文件并直读目标、豁免项、锁定规范、关键接口简表与验收命令，信任上游契约并仅对既有文件路径与受影响测试做轻量存在性核验。无前置 spec 时快扫 `VERIFICATION.md`、`DESIGN.md`、`CODING_STANDARDS.md`、`GLOSSARY.md`、`docs/adr/*.md`、目标目录 `AGENTS.md` 与 `.agents/rules/*.md`（缺省静默跳过）。
+1. **契约与规范锁定**：若上下文含 `Spec: <ref>`（8 位 ID、slug、`<短码>/<slug>`、UUID 或路径），先运行 `scripts/resolve_spec.py --ref <ref>` 定位主 Spec 并直读主 Spec 及全部 `details/*.md` 细化附页，信任上游契约并仅对既有文件路径与受影响测试做轻量存在性核验；若返回 `unresolved_questions` 或 `draft_details` 告警，开跑前先提示确认。无前置 spec 时快扫 `VERIFICATION.md`、`DESIGN.md`、`CODING_STANDARDS.md`、`GLOSSARY.md`、`docs/adr/*.md`、目标目录 `AGENTS.md` 与 `.agents/rules/*.md`（缺省静默跳过）。
 2. **路线与要素透传**：锁定条款作阻断项，未锁定主观润色归非阻塞建议。上游已定实现路线、复用方案或 Prototype 路径与保留要素一并内联进编码与审查 `brief`；编码须按项目规范重写而避免照搬草稿代码，审查按锁定要素核对还原度。
 3. **广度只读摸底**：跨波次切分或无契约直入且需多文件摸底时，现场拼装动态 `run_workflow` 短脚本（带 `with_budget`），并行调用 `agy-scout`（仅具备 `[read_file, search_web]`，无目录列举或命令行工具）。探索陌生目录或外部仓库前，由主控按完整模块或技能包目录一次性列齐关键文件路径清单传入 `brief`（避免手选遗漏核心入口文件导致多轮补读）；多路并行派单须显式划清互斥文件边界以防跨路重读，总行数极少（如不足百行）的短规范文档直接并入相邻侦察或主会话单轮直读，不单独拆子代理；仅要求返回「文件路径、关键接口/符号与受影响测试」精简清单：
 
@@ -24,7 +24,7 @@ for item in notes: log(item)
 ```
 
 4. **Git 分支基线**：存在 Git 仓库时，新建 `feat/<主题>` 前先核对当前是否位于默认主干（如 `main`/`master`）；若停留在未合入主干的旧特性分支，先停下请用户确认是「切回主干干净开枝」还是「有意基于当前分支叠枝」。确认基线后切出独立集成分支 `feat/<主题>` 并记录 `split_base_sha`；无 Git 临时目录原地推进。仅在分支基线存疑、存量高风险改动边界存疑或指定模型无精确匹配时停下确认，其余默认直跑。
-5. **长任务断点与跨会话续跑**：多模块或长耗时交付若逼近配额阈值或需跨干净新会话接力，主控先在会话草稿目录 `<appData>/brain/<conversation-id>/scratch/checkpoint.md` 落盘轻量断点（第 1 行必写 `<!-- agy-source-sessions: <uuid1>[,<uuid2>...] -->`，将上游契约/断点 UUID 与当前会话 UUID 去重保序累加；正文记当前分支、锁定基线 SHA、已完成与待办切片、下一步定向验收命令），严禁污染目标仓库；回复末尾仅单行输出 `Spec: <8位短码>/checkpoint`，新会话续跑时经 `scripts/resolve_spec.py` 定位直读并继续推进。
+5. **长任务断点与跨会话续跑**：多模块或长耗时交付若逼近配额阈值或需跨干净新会话接力，主控先在会话草稿目录 `<appData>/brain/<conversation-id>/scratch/checkpoint.md` 落盘轻量断点（第 1 行必写 `<!-- agy-source-sessions: <uuid1>[,<uuid2>...] -->`，将上游契约/断点 UUID 与当前会话 UUID 去重保序累加；正文内嵌所属 `Spec: <8位id>`、当前分支、锁定基线 SHA、已完成与待办切片、下一步定向验收命令），严禁污染目标仓库；回复末尾仅单行输出 `Spec: <8位短码>/checkpoint`，新会话续跑时经 `scripts/resolve_spec.py` 定位直读，并在终审通过后把上游断点 UUID 经 `--extra-sessions` 一并签回主 Spec。
 
 ## 2. 路线 A：单文件或强耦合单模块
 
@@ -46,7 +46,7 @@ for item in notes: log(item)
 编码与合流期严禁放审查员进场；合流入库锁定 `HEAD` 后开展独立盲审（只读禁改盘、严禁 `fork` 主控，仅认现场运行、真实 diff 与时间线截图）。
 
 - **普通改动**：调用 1 名干净 `agy-code-reviewer` 核验真实运行、`VERIFICATION.md` 冒烟路径与锁定规范。
-- **多视角并发盲审**（横跨前后端、含 Web/3D 界面或高风险安全面时启用）：优先用动态 `run_workflow`（带 `with_budget`，最多 3 名并发、超时最高 1 小时、不设 `max_tokens`）并行调用 2~3 个 `agy-code-reviewer` 分视角审查，派单中须为每视角划定**排他审计范围**（明确各自负责的文件与门禁，严禁重审邻视角文件或扫描仓外目录；涉及前端动效或布局性能时，禁止把「性能规范审计」与「真实浏览器运行」硬拆成互不触碰的排他视角，须在同一真浏览器下验证高密度动态过程），由主控去重合并为单一编号 P1/P2 清单再派返工；需板面互动或保留时间线截图时按 `references/swarm-collaboration.md` 起只读审查员：
+- **多视角并发盲审**（横跨前后端、含 Web/3D 界面或高风险安全面时启用）：优先用动态 `run_workflow`（带 `with_budget`，最多 3 名并发、超时最高 1 小时、不设 `max_tokens`）并行调用 2~3 个 `agy-code-reviewer` 分视角审查，派单中须为每视角划定**排他审计范围**（明确各自负责的文件与门禁，严禁重审邻视角文件或扫描仓外目录；非测试视角勿通读测试视角负责的整个测试目录，二审热修复审在 `brief` 中显式传入 `<prev_reviewed_sha>..HEAD` 增量范围；涉及前端动效或布局性能时，禁止把「性能规范审计」与「真实浏览器运行」硬拆成互不触碰的排他视角，须在同一真浏览器下验证高密度动态过程），由主控去重合并为单一编号 P1/P2 清单再派返工；需板面互动或保留时间线截图时按 `references/swarm-collaboration.md` 起只读审查员：
 
 ```python
 angles = [
@@ -66,7 +66,7 @@ reports = await with_budget(review, max_agents=3, max_seconds=3600)
 for item in reports: log(item)
 ```
 
-- **全员 PASS 放行闸**：派出多名审查员时，主控必须等待**全部已派审查员**均针对**同一最新 `HEAD` SHA** 返回 `PASS` 后方可清场与放行；只要仍有任一审查员在运行或仅审查过旧 SHA，严禁提前 `kill` 开发工位或宣告交付完成。严禁多名审查员各自向同一工位下发冲突改令。
+- **全员 PASS 放行闸**：派出多名审查员时，主控必须等待**全部已派审查员**均针对**同一最新 `HEAD` SHA** 返回 `PASS` 后方可清场与放行；当审查工具输出因过长被截断落盘时，无论预览是否出现 `PASS`，主控在放行、汇总或回签前必须用 `read_file` 读完落盘全文以核对每一视角的终裁与 P2 意见；只要仍有任一审查员在运行或仅审查过旧 SHA，严禁提前 `kill` 开发工位或宣告交付完成。严禁多名审查员各自向同一工位下发冲突改令。
 - **热修轮收敛与同源核查**：多视角局部打回时，热修轮仅闭环被打回的 P1 阻断项，冻结已 `PASS` 视角的高风险非阻塞 P2（存储、清理、状态机等），严禁顺手夹带改码；修复 P1 时横向核查同链路或同状态机兄弟路径；跨审查域返工分提交落盘，或在提交说明写全全部改动域。
 - **审后追增与热修增量复审**：终审 `PASS` 之后若继续追增功能或热修，除 1~2 处纯错别字/措辞微调外，凡触及 **3 个及以上文件**、改动数据模型/核心接口/权限安全边界，或新增/修改核心行为规则、技能与角色指令、校验与测试逻辑（哪怕仅 1~2 个文件），必须重新提交锁定新 `HEAD` 并补跑一轮增量 `agy-code-reviewer` 盲审（仅核查 `<prev_reviewed_sha>..HEAD` 增量差异与受影响回归），严禁带着未审实质改动直接交付发版。
 - **审后零篡改、代理回收与看图卫生**：每轮审查结束核验 `git status --porcelain` 为空且 `HEAD` 未变，并立即回收本轮独立盲审子代理，避免跨轮次堆积孤儿代理；长会话核查多张实机验收截图时，优先委派轻量只读子代理返回文字结论或改用中低分辨率，避免高分辨率多图冲击缓存命中率。
@@ -87,8 +87,8 @@ for item in reports: log(item)
 | 模型分层选择 | `/swarm` 派发与切模前先调 `swarm{action:"models"}` 核对当前可用精确标识（无匹配停下确认）。只读摸底 `agy-scout`、`monitor` 与只读小助手选轻量档（动态 workflow 轻任务可用 `model="flash"`）；编码、返工与 `integrator` 选主力高能力档；审查员与 `agy-code-reviewer` 默认省略 `model` 继承主会话模型 |
 | 端口与进程 | 并发切片须起服时在 `brief` 分配互不重叠端口与独立浏览器会话名，同命令退出前清理子进程，禁用裸后台 `&`；审查阶段单线程运行 |
 | 工作树卫生 | 运行 Python 测试附带 `PYTHONDONTWRITEBYTECODE=1`，交付前清理 `__pycache__` 等未跟踪临时产物，确保 `git status --porcelain` 为空 |
-| 分支与发版交接 | 有 Git 仓库默认停在 `feat/<主题>` 待抽检，交付末尾单行输出最新已审短码 `Reviewed: <8位SHA>`（供 `/agy-dev:swarm-ship` 传 `--reviewed-sha`）；存在未审实质改动时严禁引导直连 ship；验收后即使用户口头要求「ship / 合入 / 发版」，一律交 `/agy-dev:swarm-ship` 走机械预检，严禁裸执行合并或推送；无 Git 原型末尾附三行「选了啥 / 毙了啥 / 为啥」 |
-| 复盘衔接 | 发生返工、报错或阻塞时，末尾仅单行输出 `Retro: <8位短码>` 并提示在干净新会话运行 `/agy-dev:swarm-retro`；零卡点省略 |
+| 分支与发版交接 | 有 Git 仓库默认停在 `feat/<主题>` 待抽检；若本轮携带 Spec，终审全员通过后由主会话调 `scripts/resolve_spec.py --ref <id> --record --stage run --branch <分支> --reviewed-sha <8位SHA> --note "<实跑证据与精华>"` 回签底部交接区（严禁改写人类正文）。交付末尾单行输出 `Reviewed: <8位SHA>`（带 Spec 同时输出 `Spec: <8位id>` 供 `/agy-dev:swarm-ship Spec: <8位id>` 自动接棒）；存在未审实质改动时严禁引导直连 ship；即使用户口头要求「ship / 合入 / 发版」，一律交 `/agy-dev:swarm-ship` 走机械预检，无 Git 原型末尾附三行「选了啥 / 毙了啥 / 为啥」 |
+| 复盘衔接 | 发生返工、报错或阻塞时，带 Spec 提示在新会话运行 `/agy-dev:swarm-retro Spec: <8位id>`，无 Spec 时仅单行输出 `Retro: <8位短码>` 并提示运行 `/agy-dev:swarm-retro`；零卡点省略 |
 
 ## 7. 工程执行易错点
 

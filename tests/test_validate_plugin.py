@@ -543,6 +543,12 @@ class RepoContractTests(unittest.TestCase):
         self.assertIn("agy-retro-reader", retro_skill)
         self.assertIn("scripts/resolve_spec.py", swarm_run_skill)
         self.assertIn("scripts/digest_transcript.py", retro_skill)
+        self.assertIn("scripts/spec_cli.py", spec_grill_skill)
+        self.assertIn("scripts/spec_cli.py", to_spec_skill)
+        debug_fix_skill = (REPO_ROOT / "skills" / "debug-fix" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("scripts/spec_cli.py", debug_fix_skill)
+        self.assertTrue((REPO_ROOT / "scripts" / "spec_hub.py").is_file())
+        self.assertTrue((REPO_ROOT / "docs" / "adr" / "007-persistent-spec-hub-dev-loop.md").is_file())
         self.assertIn("eval_runner.py", eval_proto)
 
         adr_files = sorted((REPO_ROOT / "docs" / "adr").glob("*.md"))

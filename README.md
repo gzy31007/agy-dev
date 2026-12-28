@@ -26,14 +26,20 @@ agy plugin install https://github.com/gzy31007/agy-dev
 | 技能 | 分组 | 职责 |
 | --- | --- | --- |
 | `/agy-dev:grilling` | 通用主链 | 沿设计树分轮追问需求、可行性与边界，按需挂载工程透镜并调度只读侦察摸底 |
-| `/agy-dev:to-spec` | 通用主链 | 零追问浓缩当前会话共识为单份执行契约或任务简报，研发任务按需探测仓内规范 |
-| `/agy-dev:swarm-run` | 通用主链 | 双模执行与独立盲审引擎：研发任务按需走路线 A/B，知识任务并行消化并盲审定稿 |
-| `/agy-dev:swarm-retro` | 通用主链 | 脱水会话日志并用动态 `run_workflow` 并行提炼摩擦清单，无 Git 目录自动跳过 `git log` |
+| `/agy-dev:to-spec` | 通用主链 | 零追问浓缩当前会话共识为单份契约，研发契约落集中 Spec 目录、学习办公保持落 `brain/` 隔离 |
+| `/agy-dev:swarm-run` | 通用主链 | 双模执行与独立盲审引擎：读取主 Spec 与细化附页按路线 A/B 执行，终审通过后回签分支与已审 SHA |
+| `/agy-dev:swarm-retro` | 通用主链 | 脱水会话日志并用动态 `run_workflow` 并行提炼摩擦，支持传 `Spec: <ref>` 一键拉齐该 Spec 全链非 `retro` 会话 |
 | `/agy-dev:skill-authoring` | 通用主链 | 按最小增量与渐进披露原则设计、审计、精简与校验 Agent 技能包 |
-| `/agy-dev:spec-grill` | 研发专用 | 在 Markdown 阅读器共编活 Spec 并用 CLI `ask_question` 短弹窗逐轮拍板，定稿直连 `swarm-run` |
+| `/agy-dev:spec-grill` | 研发专用 | 在 Markdown 阅读器共编持久化活 Spec，支持增量批注修订、细化附页单开会话打磨与平等 Spec 双向链接 |
 | `/agy-dev:create-verification` | 研发专用 | 探测目标仓库并实跑验真，创建或增量刷新项目专属 `VERIFICATION.md` 验收剧本 |
-| `/agy-dev:debug-fix` | 研发专用 | 依据真实报错复现故障、隔离根因，先报诊单获批后执行最小修复 |
-| `/agy-dev:swarm-ship` | 研发专用 | 执行机械预检、输出三块抽检摘要并按授权完成合主干、PR 交接或语义化发版 |
+| `/agy-dev:debug-fix` | 研发专用 | 依据真实报错复现故障、隔离根因，先报诊单获批后最小修复，可选读取并回签既有 Spec |
+| `/agy-dev:swarm-ship` | 研发专用 | 执行机械预检（支持 `--spec` 自动提取最新已审 SHA 与批注告警），授权交付后回写最终状态 |
+
+## 持久化 Spec 中枢（研发 Dev Loop）
+
+研发主链共用零依赖 `scripts/spec_hub.py`，默认将 Spec 持久化到真实家目录 `~/.agy-specs/<project>/<YYYY-MM-DD>-<slug>/spec.md`（支持 `AGY_SPEC_ROOT` 覆写与历史 `brain/` 只读回退），跨多 AGY 账号与本机编辑器无缝共享且隔离于业务 Git 仓库之外。
+
+单文件采用物理分区：仅主会话经确定性脚本维护头部元数据、顶部单行状态条与底部 `## Dev Loop 交接记录`（含阶段流水、同目录 `details/<topic>.md` 附页状态与幂等双向 Backlink），子代理写盘被机械拦截，人类正文区零改动。无 Spec 的轻量小修与学习办公简报照常零强制接入。
 
 ## 内置专职角色包（4 个）
 

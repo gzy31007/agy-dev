@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -14,10 +15,16 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 PREFLIGHT_SHIP_SCRIPT = REPO_ROOT / "skills" / "swarm-ship" / "scripts" / "preflight_ship.py"
 
 
-def _run_py(script: Path, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+def _run_py(
+    script: Path,
+    *args: str,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, str(script), *args],
         cwd=str(cwd or REPO_ROOT),
+        env=env,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -591,6 +598,130 @@ class PreflightShipTests(unittest.TestCase):
                 any("Remote changed file list truncated to first 3 of 6" in w for w in rem_data["warnings"]),
                 rem_data["warnings"],
             )
+
+    def test_spec_integration_latest_reviewed_sha_warnings_detail_block_and_record_ship(self) -> None:
+        spec_hub_script = REPO_ROOT / "scripts" / "spec_hub.py"
+        conv_main = "aaaaaaaa-1111-4111-8111-111111111111"
+        conv_sub = "bbbbbbbb-2222-4222-8222-222222222222"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            spec_root = root / "specs"
+            repo = root / "ship-repo"
+            repo.mkdir()
+            self._init_repo_on_main(repo)
+            subprocess.run(["git", "checkout", "-b", "feat/spec-ship"], cwd=str(repo), check=True, capture_output=True)
+            (repo / "c1.txt").write_text("v1\n", encoding="utf-8")
+            self._commit_all(repo, "feat: round 1")
+            sha1 = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(repo), check=True, capture_output=True, text=True).stdout.strip()
+            (repo / "c2.txt").write_text("v2\n", encoding="utf-8")
+            self._commit_all(repo, "feat: round 2")
+            sha2 = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(repo), check=True, capture_output=True, text=True).stdout.strip()
+
+            env = {
+                k: v
+                for k, v in os.environ.items()
+                if k not in ("AGY_SPEC_ROOT", "ANTIGRAVITY_BRAIN_ROOT", "ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_ROOT_CONVERSATION_ID")
+            }
+            env["HOME"] = str(root)
+            env["AGY_SPEC_ROOT"] = str(spec_root)
+            env["ANTIGRAVITY_CONVERSATION_ID"] = conv_main
+            env["ANTIGRAVITY_ROOT_CONVERSATION_ID"] = conv_main
+
+            p_init = _run_py(spec_hub_script, "init", "--cwd", str(repo), "--slug", "ship-feature", env=env)
+            self.assertEqual(p_init.returncode, 0, p_init.stdout + p_init.stderr)
+            spec_id = json.loads(p_init.stdout)["spec_id"]
+            spec_path = Path(json.loads(p_init.stdout)["path"])
+
+            # Multi-round records: run(sha1) -> rework(no sha) -> run(sha2) -> detail-grill(no sha) -> retro(no sha)
+            _run_py(spec_hub_script, "record", "--ref", spec_id, "--stage", "run", "--reviewed-sha", sha1[:8], env=env)
+            _run_py(spec_hub_script, "record", "--ref", spec_id, "--stage", "rework", "--note", "rework note", env=env)
+            _run_py(spec_hub_script, "record", "--ref", spec_id, "--stage", "run", "--reviewed-sha", sha2[:8], env=env)
+            _run_py(spec_hub_script, "record", "--ref", spec_id, "--stage", "detail-grill", "--note", "detail done", env=env)
+            _run_py(spec_hub_script, "record", "--ref", spec_id, "--stage", "retro", "--note", "retro done", env=env)
+
+            # preflight --spec picks sha2 (latest non-empty reviewed_sha), ignoring trailing entries without SHA
+            p_pre = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--mode", "merge", "--spec", spec_id, env=env)
+            self.assertEqual(p_pre.returncode, 0, p_pre.stdout + p_pre.stderr)
+            pre_data = json.loads(p_pre.stdout)
+            self.assertEqual(pre_data["reviewed_sha"], sha2)
+            self.assertEqual(pre_data["unreviewed_commits_after_review"], [])
+            self.assertEqual(pre_data["spec"]["spec_id"], spec_id)
+
+            # Explicit --reviewed-sha overrides --spec reviewed_sha
+            p_override = _run_py(
+                PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--mode", "merge", "--spec", spec_id, "--reviewed-sha", sha1, env=env
+            )
+            self.assertEqual(p_override.returncode, 0, p_override.stdout + p_override.stderr)
+            ov_data = json.loads(p_override.stdout)
+            self.assertEqual(ov_data["reviewed_sha"], sha1)
+            self.assertEqual(len(ov_data["unreviewed_commits_after_review"]), 1)
+
+            # Unresolved > [!QUESTION] and draft detail emit warnings
+            spec_path.write_text(
+                spec_path.read_text(encoding="utf-8") + "\n> [!QUESTION] Open ship question?\n",
+                encoding="utf-8",
+            )
+            _run_py(spec_hub_script, "detail", "--main", spec_id, "--topic", "edge-cases", env=env)
+            p_warn = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--mode", "merge", "--spec", spec_id, env=env)
+            self.assertEqual(p_warn.returncode, 0, p_warn.stdout + p_warn.stderr)
+            w_data = json.loads(p_warn.stdout)
+            self.assertEqual(w_data["spec"]["unresolved_questions"], 1)
+            self.assertEqual(w_data["spec"]["draft_details"], ["edge-cases"])
+            self.assertTrue(any("unresolved > [!QUESTION]" in w for w in w_data["warnings"]), w_data["warnings"])
+            self.assertTrue(any("draft detail page" in w for w in w_data["warnings"]), w_data["warnings"])
+
+            # Shipping a detail page directly is blocked with exit 2 and actionable fix
+            p_det_block = _run_py(
+                PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--mode", "merge", "--spec", f"{spec_id}/details/edge-cases", env=env
+            )
+            self.assertEqual(p_det_block.returncode, 2)
+            det_block = json.loads(p_det_block.stdout)
+            self.assertIn("DETAIL_SPEC_NOT_SHIPPABLE", {b["code"] for b in det_block["blockers"]})
+            self.assertTrue(any(spec_id in b["fix"] for b in det_block["blockers"]))
+
+            # --record-ship records shipped status & [!SUCCESS] callout; subagent blocked with code + fix
+            sub_env = {**env, "ANTIGRAVITY_CONVERSATION_ID": conv_sub, "ANTIGRAVITY_ROOT_CONVERSATION_ID": conv_main}
+            p_sub_ship = _run_py(
+                PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--record-ship", "--spec", spec_id, "--shipped", "v0.9.0", env=sub_env
+            )
+            self.assertEqual(p_sub_ship.returncode, 2)
+            sub_err = json.loads(p_sub_ship.stdout)
+            self.assertEqual(sub_err.get("code"), "SUBAGENT_WRITE_FORBIDDEN")
+            self.assertTrue(sub_err.get("fix"))
+
+            # Nonexistent --cwd returns exit 2 + INVALID_CWD + fix in both preflight and --record-ship modes
+            missing_cwd = root / "nonexistent-ship-dir"
+            p_bad_cwd = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(missing_cwd), "--mode", "merge", env=env)
+            self.assertEqual(p_bad_cwd.returncode, 2)
+            bad_cwd_data = json.loads(p_bad_cwd.stdout)
+            self.assertEqual(bad_cwd_data["blockers"][0]["code"], "INVALID_CWD")
+            self.assertTrue(bad_cwd_data["blockers"][0].get("fix"))
+
+            p_bad_rec_cwd = _run_py(
+                PREFLIGHT_SHIP_SCRIPT, "--cwd", str(missing_cwd), "--record-ship", "--spec", spec_id, env=env
+            )
+            self.assertEqual(p_bad_rec_cwd.returncode, 2)
+            bad_rec_data = json.loads(p_bad_rec_cwd.stdout)
+            self.assertEqual(bad_rec_data.get("code"), "INVALID_CWD")
+            self.assertTrue(bad_rec_data.get("fix"))
+
+            p_rec_ship = _run_py(
+                PREFLIGHT_SHIP_SCRIPT,
+                "--cwd",
+                str(repo),
+                "--record-ship",
+                "--spec",
+                spec_id,
+                "--shipped",
+                "v0.9.0",
+                "--note",
+                "merged to main",
+                env=env,
+            )
+            self.assertEqual(p_rec_ship.returncode, 0, p_rec_ship.stdout + p_rec_ship.stderr)
+            rec_data = json.loads(p_rec_ship.stdout)
+            self.assertEqual(rec_data["spec_status"], "shipped")
+            self.assertIn("> [!SUCCESS] 已交付", spec_path.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

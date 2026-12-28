@@ -178,6 +178,73 @@ class ResolveSpecTests(unittest.TestCase):
             self.assertEqual(p_explicit.returncode, 0, p_explicit.stdout + p_explicit.stderr)
             self.assertEqual(Path(json.loads(p_explicit.stdout)["path"]), ckpt_path.resolve())
 
+    def test_hub_resolution_multi_profile_record_and_warnings(self) -> None:
+        conv_main = "12121212-1111-4111-8111-111111111111"
+        conv_sub = "34343434-2222-4222-8222-222222222222"
+        spec_hub_script = REPO_ROOT / "scripts" / "spec_hub.py"
+        with tempfile.TemporaryDirectory() as td:
+            real_home = Path(td)
+            prof3_home = real_home / ".agy-profiles" / "3"
+            prof3_home.mkdir(parents=True)
+            work_dir = real_home / "hub-proj"
+            work_dir.mkdir()
+            env = {
+                k: v
+                for k, v in os.environ.items()
+                if k not in ("AGY_SPEC_ROOT", "ANTIGRAVITY_BRAIN_ROOT", "ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_ROOT_CONVERSATION_ID")
+            }
+            env["HOME"] = str(prof3_home)
+            env["ANTIGRAVITY_CONVERSATION_ID"] = conv_main
+            env["ANTIGRAVITY_ROOT_CONVERSATION_ID"] = conv_main
+
+            p_init = _run_py(spec_hub_script, "init", "--cwd", str(work_dir), "--slug", "search-v2", env=env)
+            self.assertEqual(p_init.returncode, 0, p_init.stdout + p_init.stderr)
+            spec_id = json.loads(p_init.stdout)["spec_id"]
+            spec_path = Path(json.loads(p_init.stdout)["path"])
+
+            # Add unresolved question & draft detail
+            spec_path.write_text(
+                spec_path.read_text(encoding="utf-8") + "\n> [!QUESTION] Confirm index strategy?\n",
+                encoding="utf-8",
+            )
+            _run_py(spec_hub_script, "detail", "--main", spec_id, "--topic", "ranking", env=env)
+
+            # Resolve by slug returns warnings and details
+            p_res = _run_py(RESOLVE_SCRIPT, "--ref", "search-v2", "--cwd", str(work_dir), env=env)
+            self.assertEqual(p_res.returncode, 0, p_res.stdout + p_res.stderr)
+            data = json.loads(p_res.stdout)
+            self.assertEqual(data["spec_id"], spec_id)
+            self.assertEqual(data["unresolved_questions"], 1)
+            self.assertEqual(len(data["draft_details"]), 1)
+            self.assertEqual(len(data["warnings"]), 2)
+
+            # Record run handoff via resolve_spec.py --record
+            p_rec = _run_py(
+                RESOLVE_SCRIPT,
+                "--ref",
+                spec_id,
+                "--record",
+                "--stage",
+                "run",
+                "--branch",
+                "feat/search-v2",
+                "--reviewed-sha",
+                "deadbeef",
+                "--note",
+                "tests green",
+                "--cwd",
+                str(work_dir),
+                env=env,
+            )
+            self.assertEqual(p_rec.returncode, 0, p_rec.stdout + p_rec.stderr)
+            self.assertEqual(json.loads(p_rec.stdout)["reviewed_sha"], "deadbeef")
+
+            # Subagent cannot --record
+            sub_env = {**env, "ANTIGRAVITY_CONVERSATION_ID": conv_sub, "ANTIGRAVITY_ROOT_CONVERSATION_ID": conv_main}
+            p_sub = _run_py(RESOLVE_SCRIPT, "--ref", spec_id, "--record", "--stage", "run", env=sub_env)
+            self.assertEqual(p_sub.returncode, 2)
+            self.assertEqual(json.loads(p_sub.stdout).get("code"), "SUBAGENT_WRITE_FORBIDDEN")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,8 +10,8 @@
 | `skills/` | 九个按需技能包（通用主链：`grilling`、`to-spec`、`swarm-run`、`swarm-retro`、`skill-authoring`；研发专用：`spec-grill`、`create-verification`、`debug-fix`、`swarm-ship`） |
 | `agents/` | 四个内置最小权限只读角色包（`agy-scout`、`agy-code-reviewer`、`agy-doc-reviewer`、`agy-retro-reader`） |
 | `docs/adr/` | 15 行内短架构决策记录 |
-| `scripts/` | 机械校验器（`lint_skill.py`、`validate_plugin.py`）与按需手动评测脚手架（`eval_runner.py`） |
-| `tests/` | 按模块拆分的纯标准库 `unittest` 验证集（`test_validate_plugin.py`、`test_digest_transcript.py`、`test_preflight_ship.py`、`test_verify_sop.py`） |
+| `scripts/` | 持久化 Spec 中枢（`spec_hub.py`）、机械校验器（`lint_skill.py`、`validate_plugin.py`）与按需手动评测脚手架（`eval_runner.py`） |
+| `tests/` | 按模块拆分的纯标准库 `unittest` 验证集（`test_validate_plugin.py`、`test_spec_hub.py`、`test_resolve_spec.py`、`test_digest_transcript.py`、`test_preflight_ship.py`、`test_verify_sop.py`） |
 
 仓内禁止创建根级 `hooks.json`（保留主会话完全自由度）、`AGENTS.md`（触发 `agy plugin validate --strict` 告警）、`.agents/skills/` 或 `rules/`。并发业务编排使用动态 `run_workflow`（附 `with_budget`）或原生 `/swarm`，禁止落地固化业务流程的静态 `.py` 工作流脚本。
 

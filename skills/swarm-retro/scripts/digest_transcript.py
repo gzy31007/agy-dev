@@ -9,6 +9,12 @@ import re
 import sys
 from pathlib import Path
 
+_SHARED_SCRIPTS = Path(__file__).resolve().parents[3] / "scripts"
+if str(_SHARED_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SHARED_SCRIPTS))
+
+import spec_hub  # noqa: E402
+
 EXACT_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
 SHORT_PREFIX_RE = re.compile(r"^[0-9a-f]{8}(?:-[0-9a-f-]{0,27})?$", re.I)
 SPEC_OR_CHECKPOINT_NAME_RE = re.compile(r"^(?:spec\.md|.+?-spec\.md|checkpoint\.md)$", re.I)
@@ -86,30 +92,7 @@ MAX_STUB_CHARS = 180
 
 def _candidate_brain_dirs(brain_root: Path | None, home: Path | None = None) -> list[Path]:
     """Build ordered candidate brain roots across default and multi-profile AGY installs."""
-    if brain_root:
-        return [brain_root]
-    candidates: list[Path] = []
-    env_root = os.environ.get("ANTIGRAVITY_BRAIN_ROOT", "").strip()
-    if env_root:
-        candidates.append(Path(env_root).expanduser())
-    for parent in Path(__file__).resolve().parents:
-        if parent.name == ".gemini":
-            candidates.extend(parent / d / "brain" for d in BRAIN_SUBDIRS)
-            break
-    base_home = home or Path.home()
-    candidates.extend(base_home / ".gemini" / d / "brain" for d in BRAIN_SUBDIRS)
-    profiles_dir = base_home / ".agy-profiles"
-    if profiles_dir.is_dir():
-        for prof in sorted(profiles_dir.iterdir()):
-            if prof.is_dir():
-                candidates.extend(prof / ".gemini" / d / "brain" for d in BRAIN_SUBDIRS)
-    seen: set[Path] = set()
-    unique: list[Path] = []
-    for item in candidates:
-        if item not in seen:
-            seen.add(item)
-            unique.append(item)
-    return unique
+    return spec_hub.candidate_brain_dirs(brain_root=brain_root, home=home)
 
 
 def find_transcript(conv_id: str, brain_root: Path | None, home: Path | None = None) -> Path | None:
@@ -598,7 +581,35 @@ def _format_entry(obj: dict) -> str | None:
     return f"- {step_label} [{entry_type}]: {preview} ... [omitted {omitted} chars]"
 
 
-def digest_transcript(path: Path, conv_id: str, role: str) -> tuple[str, int, set[str], set[str]]:
+def _is_allowed_spec_read(raw_path: str, allowed_spec_path: Path | None) -> bool:
+    """In --spec mode, allow checkpoint.md, exact current spec.md, or its details/*.md, never peer Specs."""
+    if not _is_spec_or_checkpoint_path(raw_path):
+        return False
+    if allowed_spec_path is None:
+        return True
+    clean = raw_path.strip().replace("\\", "/")
+    basename = clean.rsplit("/", 1)[-1].lower()
+    if basename == "checkpoint.md":
+        return True
+    try:
+        resolved = Path(raw_path).expanduser().resolve()
+        target_spec = allowed_spec_path.resolve()
+        if resolved == target_spec:
+            return True
+        details_dir = (target_spec.parent / "details").resolve()
+        resolved.relative_to(details_dir)
+        return True
+    except (ValueError, OSError):
+        return False
+
+
+def digest_transcript(
+    path: Path,
+    conv_id: str,
+    role: str,
+    *,
+    allowed_spec_path: Path | None = None,
+) -> tuple[str, int, set[str], set[str]]:
     """Dehydrate one transcript.jsonl into compact Markdown and return (digest, steps, child_ids, upstream_ids)."""
     blocks: list[str] = [f"# Session Digest ({role}: {conv_id})"]
     child_ids: set[str] = set()
@@ -628,7 +639,7 @@ def digest_transcript(path: Path, conv_id: str, role: str) -> tuple[str, int, se
                 raw_path = _decode_tool_text(args.get("Path") or args.get("path") or "").strip()
                 if not raw_path:
                     continue
-                if _is_spec_or_checkpoint_path(raw_path):
+                if _is_allowed_spec_read(raw_path, allowed_spec_path):
                     p = Path(raw_path).expanduser()
                     if p.is_file():
                         upstream_ids.update(_extract_source_sessions_from_file(p))
@@ -669,26 +680,261 @@ def _fail(error: str, fix: str, **extra: object) -> int:
     return 2
 
 
+def _parse_extra_ids(
+    raw_extra_ids: str,
+    actual_root: Path | None,
+    brain_root: Path | None,
+) -> tuple[set[str] | None, dict[str, object] | None]:
+    extra: set[str] = set()
+    for raw_extra in (x.strip() for x in raw_extra_ids.split(",") if x.strip()):
+        if EXACT_UUID_RE.match(raw_extra):
+            extra.add(raw_extra.lower())
+            continue
+        ex_id, _, ex_err = resolve_conversation(raw_extra, actual_root)
+        if ex_err is not None and brain_root is None:
+            ex_id, _, ex_err = resolve_conversation(raw_extra, None)
+        if ex_err is not None or not ex_id:
+            return None, ex_err or {"error": f"extra id not found: {raw_extra}", "fix": "Verify --extra-ids."}
+        extra.add(ex_id)
+    return extra, None
+
+
+def _run_spec_mode(args: argparse.Namespace, brain_root: Path | None, spec_root: Path | None) -> int:
+    cwd = Path(args.cwd)
+    spec_info, spec_err = spec_hub.resolve_spec(
+        args.spec,
+        spec_root=spec_root,
+        brain_root=brain_root,
+        cwd=cwd,
+    )
+    if spec_err is not None or spec_info is None:
+        err = spec_err or {"error": f"spec not found: {args.spec}", "fix": "Verify --spec reference."}
+        extra_err = {k: v for k, v in err.items() if k not in ("error", "fix")}
+        return _fail(str(err["error"]), str(err["fix"]), **extra_err)
+
+    if spec_info.get("kind") == "detail":
+        main_id = str(spec_info.get("main_spec_id") or "")
+        return _fail(
+            f"cannot run retro directly on detail page '{args.spec}'",
+            f"Run retro on the main Spec instead: --spec {main_id}" if main_id else "Run retro on the main Spec ID.",
+        )
+
+    current_env_id = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip().lower()
+    collected = spec_hub.collect_spec_retro_sessions(
+        spec_info,
+        since_last_retro=bool(args.since_last_retro),
+        current_session_id=current_env_id,
+    )
+    spec_sessions: list[str] = list(collected["session_ids"])
+    excluded_retro_ids: set[str] = set(collected["excluded_retro_ids"])
+    excluded_pre_retro_ids: set[str] = set(collected.get("excluded_pre_retro_ids", []))
+
+    extra, ex_err = _parse_extra_ids(args.extra_ids, brain_root, brain_root)
+    if ex_err is not None or extra is None:
+        err = ex_err or {"error": "invalid --extra-ids", "fix": "Verify --extra-ids."}
+        extra_err = {k: v for k, v in err.items() if k not in ("error", "fix")}
+        return _fail(str(err["error"]), str(err["fix"]), **extra_err)
+
+    ordered_targets: list[str] = list(spec_sessions)
+    for ex_id in sorted(extra):
+        if ex_id not in excluded_retro_ids and ex_id not in ordered_targets:
+            ordered_targets.append(ex_id)
+
+    found_targets: list[tuple[str, Path]] = []
+    missing_ids: list[str] = []
+    for sid in ordered_targets:
+        tp = find_transcript(sid, brain_root)
+        if tp is not None:
+            found_targets.append((sid, tp))
+        else:
+            missing_ids.append(sid)
+
+    if not found_targets:
+        return _fail(
+            f"no transcripts found for Spec '{spec_info.get('spec_id') or args.spec}'",
+            "Verify --brain-root or ensure at least one non-retro session signed on this Spec has a local transcript.jsonl.",
+            spec_id=spec_info.get("spec_id", ""),
+            missing_session_ids=missing_ids,
+            excluded_retro_ids=sorted(excluded_retro_ids),
+        )
+
+    primary_id, primary_path = found_targets[-1]
+    earlier_targets = found_targets[:-1]
+    actual_root = primary_path.parents[3]
+    if args.output_dir.strip():
+        out_dir = Path(args.output_dir).expanduser().resolve()
+    elif current_env_id and EXACT_UUID_RE.match(current_env_id):
+        cur_tp = find_transcript(current_env_id, brain_root)
+        cur_root = cur_tp.parents[3] if cur_tp is not None else actual_root
+        out_dir = cur_root / current_env_id / "scratch" / "retro-digest"
+    else:
+        out_dir = actual_root / primary_id / "scratch" / "retro-digest"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    allowed_spec_path = Path(str(spec_info["path"])).resolve()
+    visited: set[str] = set(excluded_retro_ids) | set(excluded_pre_retro_ids) | {sid for sid, _ in found_targets}
+    discovered_children: set[str] = set()
+    checkpoint_upstreams: set[str] = set()
+
+    main_digest, main_steps, main_children, main_up = digest_transcript(
+        primary_path, primary_id, role="main", allowed_spec_path=allowed_spec_path
+    )
+    discovered_children.update(main_children)
+    checkpoint_upstreams.update(main_up)
+
+    upstream_records: list[tuple[str, Path, str, int]] = []
+    for uid, up in earlier_targets:
+        udigest, usteps, uchildren, uup = digest_transcript(
+            up, uid, role="upstream", allowed_spec_path=allowed_spec_path
+        )
+        upstream_records.append((uid, up, udigest, usteps))
+        discovered_children.update(uchildren)
+        checkpoint_upstreams.update(uup)
+
+    up_pending = sorted(checkpoint_upstreams - visited)
+    while up_pending:
+        uid = up_pending.pop(0)
+        if uid in visited:
+            continue
+        visited.add(uid)
+        up = find_transcript(uid, actual_root) or (find_transcript(uid, None) if brain_root is None else None)
+        if not up:
+            continue
+        udigest, usteps, uchildren, uup = digest_transcript(
+            up, uid, role="upstream", allowed_spec_path=allowed_spec_path
+        )
+        upstream_records.append((uid, up, udigest, usteps))
+        discovered_children.update(uchildren)
+        for earlier in sorted(uup - visited):
+            if earlier not in up_pending:
+                up_pending.append(earlier)
+
+    child_pending = sorted(discovered_children - visited)
+    child_records: list[tuple[str, Path, str, int]] = []
+    while child_pending:
+        cid = child_pending.pop(0)
+        if cid in visited:
+            continue
+        visited.add(cid)
+        cp = find_transcript(cid, actual_root) or (find_transcript(cid, None) if brain_root is None else None)
+        if not cp:
+            continue
+        cdigest, csteps, cchildren, _ = digest_transcript(
+            cp, cid, role="child", allowed_spec_path=allowed_spec_path
+        )
+        child_records.append((cid, cp, cdigest, csteps))
+        for grand in sorted(cchildren - visited):
+            if grand not in child_pending:
+                child_pending.append(grand)
+
+    upstream_records.sort(key=lambda item: item[0])
+    child_records.sort(key=lambda item: item[0])
+    used_names: set[str] = set()
+    files_meta: list[dict[str, object]] = []
+
+    def _write_one(role: str, cid: str, src_path: Path, digest_text: str, steps: int) -> None:
+        fname = _make_filename(role, cid, used_names)
+        dest = out_dir / fname
+        dest.write_text(digest_text, encoding="utf-8")
+        files_meta.append({
+            "role": role,
+            "conv_id": cid,
+            "steps": steps,
+            "raw_bytes": src_path.stat().st_size,
+            "digest_bytes": len(digest_text.encode("utf-8")),
+            "path": str(dest),
+        })
+
+    _write_one("main", primary_id, primary_path, main_digest, main_steps)
+    for uid, up, udigest, usteps in upstream_records:
+        _write_one("upstream", uid, up, udigest, usteps)
+    for cid, cp, cdigest, csteps in child_records:
+        _write_one("child", cid, cp, cdigest, csteps)
+
+    out = {
+        "spec_id": spec_info.get("spec_id", ""),
+        "spec_path": spec_info.get("path", ""),
+        "spec_session_ids": [sid for sid, _ in found_targets],
+        "missing_session_ids": missing_ids,
+        "excluded_retro_ids": sorted(excluded_retro_ids),
+        "since_last_retro": bool(collected["since_last_retro"]),
+        "conversation_id": primary_id,
+        "brain_root": str(actual_root),
+        "output_dir": str(out_dir),
+        "upstream_ids": [item[0] for item in upstream_records],
+        "child_ids": [item[0] for item in child_records],
+        "total_raw_bytes": sum(int(item["raw_bytes"]) for item in files_meta),
+        "total_digest_bytes": sum(int(item["digest_bytes"]) for item in files_meta),
+        "files": files_meta,
+    }
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main() -> int:
     """CLI entrypoint for dehydrating main and structured child session transcripts."""
     ap = argparse.ArgumentParser(
-        description="Dehydrate AGY main and child session transcripts into compact per-session digests."
+        description=(
+            "Dehydrate AGY main and child session transcripts into compact per-session digests "
+            "(supports --conversation-id or --spec <ref>, plus --record-retro writeback)."
+        )
     )
-    ap.add_argument("--conversation-id", default=os.environ.get("ANTIGRAVITY_CONVERSATION_ID", ""))
+    ap.add_argument("--conversation-id", default="", help="Target session 8-char short code or UUID.")
+    ap.add_argument("--spec", default="", help="Spec ref (8-char ID, slug, or path) to gather all non-retro sessions.")
+    ap.add_argument(
+        "--since-last-retro",
+        action="store_true",
+        help="With --spec, gather only non-retro sessions recorded after the last [retro] entry.",
+    )
+    ap.add_argument("--spec-root", default="", help="Optional explicit centralized Spec root directory.")
+    ap.add_argument("--cwd", default=".", help="Working directory for project disambiguation.")
     ap.add_argument("--brain-root", default="")
     ap.add_argument("--extra-ids", default="")
     ap.add_argument("--output-dir", default="")
+    ap.add_argument(
+        "--record-retro",
+        action="store_true",
+        help="Record retro summary back to --spec (stage=retro) and exit.",
+    )
+    ap.add_argument("--note", default="", help="Concise retro summary note for --record-retro.")
+    ap.add_argument("--session-id", default="", help="Override current conversation UUID for --record-retro.")
     args = ap.parse_args()
 
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    conv_id = args.conversation_id.strip()
+    brain_root = Path(args.brain_root).expanduser() if args.brain_root.strip() else None
+    spec_root = Path(args.spec_root).expanduser() if args.spec_root.strip() else None
+
+    if args.record_retro:
+        if not args.spec.strip():
+            return _fail(
+                "missing --spec for --record-retro",
+                "Pass --spec <8-char-id-or-path> alongside --record-retro.",
+            )
+        rec_res, rec_err = spec_hub.record_entry(
+            ref=args.spec,
+            stage="retro",
+            note=args.note,
+            session_id=args.session_id.strip() or None,
+            spec_root=spec_root,
+            brain_root=brain_root,
+            cwd=Path(args.cwd),
+        )
+        if rec_err is not None:
+            extra_err = {k: v for k, v in rec_err.items() if k not in ("error", "fix")}
+            return _fail(str(rec_err["error"]), str(rec_err["fix"]), **extra_err)
+        print(json.dumps(rec_res, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.spec.strip():
+        return _run_spec_mode(args, brain_root=brain_root, spec_root=spec_root)
+
+    conv_id = args.conversation_id.strip() or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
     if not conv_id:
         return _fail(
-            "missing --conversation-id or ANTIGRAVITY_CONVERSATION_ID",
-            "Pass --conversation-id <main-session-uuid> or set ANTIGRAVITY_CONVERSATION_ID.",
+            "missing --conversation-id, --spec, or ANTIGRAVITY_CONVERSATION_ID",
+            "Pass --spec <spec-ref>, --conversation-id <8-char-short-code-or-uuid>, or set ANTIGRAVITY_CONVERSATION_ID.",
         )
 
-    brain_root = Path(args.brain_root).expanduser() if args.brain_root else None
     resolved_id, main_path, err = resolve_conversation(conv_id, brain_root)
     if err is not None or not resolved_id or not main_path:
         err = err or {"error": "transcript not found", "fix": "Verify --conversation-id.", "candidates": []}
@@ -704,19 +950,11 @@ def main() -> int:
     )
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    extra: set[str] = set()
-    for raw_extra in (x.strip() for x in args.extra_ids.split(",") if x.strip()):
-        if EXACT_UUID_RE.match(raw_extra):
-            extra.add(raw_extra.lower())
-            continue
-        ex_id, _, ex_err = resolve_conversation(raw_extra, actual_root)
-        if ex_err is not None and brain_root is None:
-            ex_id, _, ex_err = resolve_conversation(raw_extra, None)
-        if ex_err is not None or not ex_id:
-            ex_err = ex_err or {"error": f"extra id not found: {raw_extra}", "fix": "Verify --extra-ids."}
-            extra_err = {k: v for k, v in ex_err.items() if k not in ("error", "fix")}
-            return _fail(str(ex_err["error"]), str(ex_err["fix"]), **extra_err)
-        extra.add(ex_id)
+    extra, ex_err = _parse_extra_ids(args.extra_ids, actual_root, brain_root)
+    if ex_err is not None or extra is None:
+        err = ex_err or {"error": "invalid --extra-ids", "fix": "Verify --extra-ids."}
+        extra_err = {k: v for k, v in err.items() if k not in ("error", "fix")}
+        return _fail(str(err["error"]), str(err["fix"]), **extra_err)
 
     main_digest, main_steps, main_children, main_upstreams = digest_transcript(main_path, conv_id, role="main")
 

@@ -1,4 +1,5 @@
 <!-- agy-source-sessions: <conversation-uuid> -->
+<!-- agy-spec-meta: id=<8-char-hex>; project=<project-slug>; links=; status=draft -->
 # <待命名> - 活 Spec
 > [!TODO] 起草中 | 填完下方想法后保存 (:w), 回左侧 CLI 推进; 任意处可用 `> [!QUESTION]` 留批注
 ## 我想做什么
