@@ -32,7 +32,7 @@ AGENT_FORBIDDEN_TOOLS: dict[str, tuple[str, ...]] = {
     "agy-doc-reviewer": ("edit_file", "write_file", "run_command"),
     "agy-retro-reader": ("edit_file", "write_file", "run_command", "search_web"),
 }
-EXPECTED_REPO_SKILLS = 8
+EXPECTED_REPO_SKILLS = 9
 EXPECTED_REPO_AGENTS = 4
 FORBIDDEN_ROOT_PATHS = (
     "hooks.json",
@@ -282,6 +282,18 @@ def validate_repo(root: Path, skip_agy: bool = False) -> list[str]:
             )
     elif root.resolve() == REPO_ROOT.resolve():
         errors.append("missing scripts/lint_skill.py or skills/skill-authoring/scripts/lint_skill.py")
+
+    grilling_qc = root / "skills" / "grilling" / "references" / "question-craft.md"
+    spec_grill_qc = root / "skills" / "spec-grill" / "references" / "question-craft.md"
+    if grilling_qc.is_file() and spec_grill_qc.is_file():
+        if grilling_qc.read_bytes() != spec_grill_qc.read_bytes():
+            errors.append(
+                "skills/grilling/references/question-craft.md and skills/spec-grill/references/question-craft.md must be byte-identical"
+            )
+    elif grilling_qc.is_file() or spec_grill_qc.is_file() or root.resolve() == REPO_ROOT.resolve():
+        errors.append(
+            "missing skills/grilling/references/question-craft.md or skills/spec-grill/references/question-craft.md"
+        )
 
     for sdir in skill_dirs:
         if sdir.name not in readme_text:

@@ -1,6 +1,6 @@
 ---
 name: grilling
-description: "Conducts multi-round design-tree grilling interviews to clarify requirements, critique feasibility and trade-offs, explore implementation paths with existing or open-source reuse, and validate creative UI/3D ideas via isolated prototypes until explicit consensus. 用于需求澄清、可行性与优劣评估、技术路线与现成轮子选型或创意交互原型验证（触发词：grilling、深度追问、可行性评估、方案推演）；勿用于需求与方案均已明确且无需评估的直接编码、单步润色计算、无人值守自动流程或仅将共识导出为契约。"
+description: "Conducts multi-round design-tree grilling interviews to clarify requirements, critique feasibility and trade-offs, explore implementation paths with existing or open-source reuse, and validate creative UI/3D ideas via isolated prototypes until explicit consensus. 用于纯对话需求澄清、可行性与优劣评估、技术路线与现成轮子选型或创意交互原型验证（触发词：grilling、深度追问、可行性评估、方案推演）；勿用于需求与方案均已明确且无需评估的直接编码、单步润色计算、无人值守自动流程、仅将共识导出为契约（用 to-spec）或通过编辑器共编活 Spec 并用弹窗拍板（用 spec-grill）。"
 ---
 
 # grilling · 设计树深度追问
@@ -64,6 +64,7 @@ description: "Conducts multi-round design-tree grilling interviews to clarify re
 
 ## On-Demand References
 
+- 读取 `references/question-craft.md`：开展多轮设计树追问与收口终检前按需加载，统一遵循事实自查、探针判级、轮子检索、单题单维度与主推方案反例施压方法论。
 - 读取 `references/engineering-lenses.md`：仅当任务确认涉及代码、架构、接口、配置、测试或工程落地时加载可行性判级、轮子检索、实现路径探索、只读侦察并发范式与 `agy-dev` 交接字段。
 - 读取 `references/grill-modes.md`：当方案陷入多解僵局需 2 路互斥对比、关键前提需最小探针验证、主观风格/颗粒度/Prompt 需真实素材微样板对齐，或 UI/视觉/3D 创意需隔离拟真原型辅助决策时加载。
 

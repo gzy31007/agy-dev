@@ -1,6 +1,6 @@
 # agy-dev
 
-Antigravity（AGY）原生双模协作插件，面向软件研发与日常学习办公两类场景。插件采用「薄通用核心 + 按需领域透镜」与混合双引擎（动态 `run_workflow` + 原生 `/swarm`），内置 8 个按需技能与 4 个最小权限专职角色包，保持零全局规则注入（`components.rules == 0`）与零 `hooks.json`。
+Antigravity（AGY）原生双模协作插件，面向软件研发与日常学习办公两类场景。插件采用「薄通用核心 + 按需领域透镜」与混合双引擎（动态 `run_workflow` + 原生 `/swarm`），内置 9 个按需技能与 4 个最小权限专职角色包，保持零全局规则注入（`components.rules == 0`）与零 `hooks.json`。
 
 ## 安装与更新
 
@@ -19,9 +19,9 @@ agy plugin install https://github.com/gzy31007/agy-dev
 | 软件研发模式 | 功能开发、重构、缺陷排查、项目验收与分支发版 | 动态 `run_workflow` 并发摸底与多视角代码盲审；多模块并行改代码走原生 `/swarm`（工作树隔离 + 单写者合流） |
 | 学习办公模式 | 行业调研、报告撰写、多源资料综述、方案审校与会话复盘 | 动态 `run_workflow` 并行消化多源资料，草稿入会话临时目录，成品直落目标路径，经独立文档盲审后热修定稿 |
 
-## 技能清单（8 个）
+## 技能清单（9 个）
 
-通用主链（5 个技能）同时服务软件研发与学习办公；研发专用（3 个技能）仅在代码仓场景按需触发：
+通用主链（5 个技能）同时服务软件研发与学习办公；研发专用（4 个技能）仅在代码仓场景按需触发：
 
 | 技能 | 分组 | 职责 |
 | --- | --- | --- |
@@ -30,6 +30,7 @@ agy plugin install https://github.com/gzy31007/agy-dev
 | `/agy-dev:swarm-run` | 通用主链 | 双模执行与独立盲审引擎：研发任务按需走路线 A/B，知识任务并行消化并盲审定稿 |
 | `/agy-dev:swarm-retro` | 通用主链 | 脱水会话日志并用动态 `run_workflow` 并行提炼摩擦清单，无 Git 目录自动跳过 `git log` |
 | `/agy-dev:skill-authoring` | 通用主链 | 按最小增量与渐进披露原则设计、审计、精简与校验 Agent 技能包 |
+| `/agy-dev:spec-grill` | 研发专用 | 在 Markdown 阅读器共编活 Spec 并用 CLI `ask_question` 短弹窗逐轮拍板，定稿直连 `swarm-run` |
 | `/agy-dev:create-verification` | 研发专用 | 探测目标仓库并实跑验真，创建或增量刷新项目专属 `VERIFICATION.md` 验收剧本 |
 | `/agy-dev:debug-fix` | 研发专用 | 依据真实报错复现故障、隔离根因，先报诊单获批后执行最小修复 |
 | `/agy-dev:swarm-ship` | 研发专用 | 执行机械预检、输出三块抽检摘要并按授权完成合主干、PR 交接或语义化发版 |

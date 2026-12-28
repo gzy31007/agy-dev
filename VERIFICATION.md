@@ -27,15 +27,15 @@ agy plugin validate --strict --json .
 
 | 形态 | 核心验证路径（完整相对路径命令） | 预期结果与必留证据 |
 | --- | --- | --- |
-| 插件、角色包与单技能校验（正向） | 运行 `PYTHONDONTWRITEBYTECODE=1 python3 scripts/validate_plugin.py`、`agy plugin validate --strict --json .` 与 `PYTHONDONTWRITEBYTECODE=1 python3 scripts/lint_skill.py skills/swarm-run` | 退出码均为 0、`PASSED`、`0 error(s), 0 warning(s)`，且 `components.rules == 0`、`components.skills == 8`、`components.agents == 4` |
+| 插件、角色包与单技能校验（正向） | 运行 `PYTHONDONTWRITEBYTECODE=1 python3 scripts/validate_plugin.py`、`agy plugin validate --strict --json .`、`PYTHONDONTWRITEBYTECODE=1 python3 scripts/lint_skill.py skills/swarm-run` 与 `PYTHONDONTWRITEBYTECODE=1 python3 scripts/lint_skill.py skills/spec-grill` | 退出码均为 0、`PASSED`、`0 error(s), 0 warning(s)`，且 `components.rules == 0`、`components.skills == 9`、`components.agents == 4` |
 | 只读探测、离线评测与脚本帮助（正向） | 运行 `PYTHONDONTWRITEBYTECODE=1 python3 skills/create-verification/scripts/verify_sop.py probe --cwd .`、`PYTHONDONTWRITEBYTECODE=1 python3 skills/create-verification/scripts/verify_sop.py check --file VERIFICATION.md`、`PYTHONDONTWRITEBYTECODE=1 python3 skills/swarm-run/scripts/resolve_spec.py --help`、`PYTHONDONTWRITEBYTECODE=1 python3 skills/swarm-retro/scripts/digest_transcript.py --help` 与 `PYTHONDONTWRITEBYTECODE=1 python3 scripts/eval_runner.py --dry-run --strict-lenses` | 退出码均为 0；探测返回 `READY`、校验返回 `PASSED` 且 `issues` 为空、帮助信息正常输出、离线评测 `model_calls == 0` 且 `errors`/`warnings` 均为空 |
 | 门禁与异常拦截（反向拦截） | 前置条件：切至 `main` 分支运行 `PYTHONDONTWRITEBYTECODE=1 python3 skills/swarm-ship/scripts/preflight_ship.py --cwd .`；任意分支运行 `PYTHONDONTWRITEBYTECODE=1 python3 skills/create-verification/scripts/verify_sop.py probe --cwd ./__nonexistent_probe_dir__` 与 `PYTHONDONTWRITEBYTECODE=1 python3 skills/swarm-run/scripts/resolve_spec.py --ref 00000000` | 预期拦截并返回非零退出码 `2`：分别输出 `BLOCKED`/`ON_BASE_BRANCH`、`INVALID_CWD` 与缺失短码错误（均附 `fix`） |
 | 本地安装冒烟（可选，覆盖本机插件） | 前置条件：本机具备 `agy` 环境且允许覆盖当前已装插件；执行 `agy plugin install .` | 退出码为 0 且宿主斜杠命令与内置角色包正常加载 |
 
 ## 项目专属高风险不变量
 
-1. **双份 linter 字节级同步**：`scripts/lint_skill.py` 与 `skills/skill-authoring/scripts/lint_skill.py` 必须保持字节完全一致，修改任一文件后须同步更新另一份。
-2. **零全局规则与零钩子契约**：保持 `agy plugin validate --strict --json .` 返回 `components.rules == 0`、`components.skills == 8`、`components.agents == 4`；根目录禁止新建 `hooks.json`、`AGENTS.md`、`.agents/skills/` 或 `rules/`（其余契约条款见 `.agents/rules/agy-dev-repo.md`）。
+1. **双份文件字节级同步**：`scripts/lint_skill.py` 与 `skills/skill-authoring/scripts/lint_skill.py`，以及 `skills/grilling/references/question-craft.md` 与 `skills/spec-grill/references/question-craft.md` 均须保持字节完全一致，修改任一文件后须同步更新另一份。
+2. **零全局规则与零钩子契约**：保持 `agy plugin validate --strict --json .` 返回 `components.rules == 0`、`components.skills == 9`、`components.agents == 4`；根目录禁止新建 `hooks.json`、`AGENTS.md`、`.agents/skills/` 或 `rules/`（其余契约条款见 `.agents/rules/agy-dev-repo.md`）。
 3. **内置角色包最小权限白名单**：`agents/*.md` 严禁包含 `edit_file`/`write_file`（非 `agy-code-reviewer` 亦禁 `run_command`，`agy-retro-reader` 亦禁 `search_web`），并由 `scripts/validate_plugin.py` 与 `tests/test_validate_plugin.py` 双向锁定。
 4. **跨技能契约与模块化测试同步**：修改 `skills/` 清单、双模透镜或跨技能引用时，同步更新 `README.md`、`scripts/eval_runner.py` 与模块化单测集（`tests/test_validate_plugin.py`、`tests/test_resolve_spec.py`、`tests/test_digest_transcript.py`、`tests/test_preflight_ship.py`、`tests/test_verify_sop.py`）；`skills/**/*.md` 与 `agents/*.md` 严禁回流 `/compact` 命令（由 `scripts/validate_plugin.py` 强制拦截，`docs/adr/*.md` 历史背景豁免）。
 5. **异常分支自纠错退出码**：`skills/create-verification/scripts/verify_sop.py`、`skills/swarm-ship/scripts/preflight_ship.py`、`skills/swarm-run/scripts/resolve_spec.py`、`skills/swarm-retro/scripts/digest_transcript.py` 与 `scripts/eval_runner.py` 遇到非法目录、缺失会话日志、短码缺失或撞码、脏工作区、基线分支阻断、非法用例或校验失败时，必须返回非零退出码 `2` 并输出带 `fix` 字段的结构化 JSON。

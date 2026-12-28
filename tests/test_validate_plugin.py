@@ -23,6 +23,7 @@ EXPECTED_SKILLS = {
     "debug-fix",
     "grilling",
     "skill-authoring",
+    "spec-grill",
     "swarm-retro",
     "swarm-run",
     "swarm-ship",
@@ -345,6 +346,36 @@ class ValidatePluginUnitTests(unittest.TestCase):
         skill_lint = (REPO_ROOT / "skills" / "skill-authoring" / "scripts" / "lint_skill.py").read_bytes()
         self.assertEqual(root_lint, skill_lint)
 
+    def test_question_craft_copies_byte_identical(self) -> None:
+        grilling_qc = (REPO_ROOT / "skills" / "grilling" / "references" / "question-craft.md").read_bytes()
+        spec_grill_qc = (REPO_ROOT / "skills" / "spec-grill" / "references" / "question-craft.md").read_bytes()
+        self.assertEqual(grilling_qc, spec_grill_qc)
+
+    def test_question_craft_mismatch_and_single_copy_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _create_valid_plugin(root)
+            (root / "skills" / "grilling" / "references").mkdir(parents=True)
+            (root / "skills" / "spec-grill" / "references").mkdir(parents=True)
+            (root / "skills" / "grilling" / "references" / "question-craft.md").write_text("# v1\n", encoding="utf-8")
+            (root / "skills" / "spec-grill" / "references" / "question-craft.md").write_text("# v2\n", encoding="utf-8")
+            errors = validate_plugin.validate_repo(root, skip_agy=True)
+            self.assertTrue(
+                any("question-craft.md" in e and "byte-identical" in e for e in errors),
+                errors,
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _create_valid_plugin(root)
+            (root / "skills" / "grilling" / "references").mkdir(parents=True)
+            (root / "skills" / "grilling" / "references" / "question-craft.md").write_text("# only one\n", encoding="utf-8")
+            errors = validate_plugin.validate_repo(root, skip_agy=True)
+            self.assertTrue(
+                any("missing skills/grilling/references/question-craft.md" in e for e in errors),
+                errors,
+            )
+
     def test_lint_skill_rejects_root_abs_path_and_dead_reference_links(self) -> None:
         import lint_skill as lint_mod  # noqa: E402
 
@@ -421,7 +452,7 @@ class RepoContractTests(unittest.TestCase):
         proc = _run_py(VALIDATE_SCRIPT, "--root", str(REPO_ROOT), "--skip-agy")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
-    def test_eight_skills_four_agents_and_zero_migrated_skill_refs(self) -> None:
+    def test_nine_skills_four_agents_and_zero_migrated_skill_refs(self) -> None:
         removed_skill = "swarm-" + "migrate"
         skill_names = {p.name for p in (REPO_ROOT / "skills").iterdir() if p.is_dir()}
         self.assertEqual(skill_names, EXPECTED_SKILLS)
@@ -441,6 +472,11 @@ class RepoContractTests(unittest.TestCase):
             self.assertNotIn(removed_skill, text, f"stale reference in {path}")
 
     def test_dual_mode_lenses_dynamic_workflow_and_agent_contracts(self) -> None:
+        grilling_skill = (REPO_ROOT / "skills" / "grilling" / "SKILL.md").read_text(encoding="utf-8")
+        grilling_qc = REPO_ROOT / "skills" / "grilling" / "references" / "question-craft.md"
+        spec_grill_skill = (REPO_ROOT / "skills" / "spec-grill" / "SKILL.md").read_text(encoding="utf-8")
+        spec_grill_tpl = REPO_ROOT / "skills" / "spec-grill" / "assets" / "spec-template.md"
+        spec_grill_qc = REPO_ROOT / "skills" / "spec-grill" / "references" / "question-craft.md"
         to_spec_skill = (REPO_ROOT / "skills" / "to-spec" / "SKILL.md").read_text(encoding="utf-8")
         eng_probe = REPO_ROOT / "skills" / "to-spec" / "references" / "engineering-probe.md"
         swarm_run_skill = (REPO_ROOT / "skills" / "swarm-run" / "SKILL.md").read_text(encoding="utf-8")
@@ -453,9 +489,35 @@ class RepoContractTests(unittest.TestCase):
         retro_reader = (REPO_ROOT / "agents" / "agy-retro-reader.md").read_text(encoding="utf-8")
         eval_proto = (REPO_ROOT / "skills" / "skill-authoring" / "references" / "eval-protocol.md").read_text(encoding="utf-8")
 
-        for path in (eng_probe, eng_run, knowledge_wf, swarm_collab, fault_list, retro_grilling_audit):
+        for path in (grilling_qc, spec_grill_tpl, spec_grill_qc, eng_probe, eng_run, knowledge_wf, swarm_collab, fault_list, retro_grilling_audit):
             self.assertTrue(path.is_file(), f"missing reference: {path}")
 
+        self.assertIn("references/question-craft.md", grilling_skill)
+        self.assertIn("assets/spec-template.md", spec_grill_skill)
+        self.assertIn("references/question-craft.md", spec_grill_skill)
+        self.assertIn("ask_question", spec_grill_skill)
+        self.assertIn("with_budget", spec_grill_skill)
+        self.assertIn("本轮改动速览", spec_grill_skill)
+        self.assertIn("待你拍板", spec_grill_skill)
+        self.assertIn("短词短句分要点", spec_grill_skill)
+        self.assertIn("封板前主动查漏补缺", spec_grill_skill)
+        self.assertIn("跳过 `ask_question`", spec_grill_skill)
+        self.assertIn("标题上下不空行", spec_grill_skill)
+        self.assertIn("半角", spec_grill_skill)
+        self.assertIn("`「」`", spec_grill_skill)
+        spec_grill_tpl_text = spec_grill_tpl.read_text(encoding="utf-8")
+        spec_grill_tpl_lines = spec_grill_tpl_text.splitlines()
+        self.assertLessEqual(len(spec_grill_tpl_lines), 20)
+        self.assertNotIn("- [", spec_grill_tpl_text)
+        for fullwidth in ("，", "。", "：", "；", "（", "）", "？", "！", "、", "「", "」", "·", "—", "“", "”", "‘", "’", "【", "】"):
+            self.assertNotIn(fullwidth, spec_grill_tpl_text, f"fullwidth punctuation {fullwidth!r} in spec-template.md")
+        for idx, line in enumerate(spec_grill_tpl_lines):
+            if line.startswith("#"):
+                if idx > 0:
+                    self.assertTrue(spec_grill_tpl_lines[idx - 1].strip(), f"blank line above heading at line {idx + 1}")
+                if idx + 1 < len(spec_grill_tpl_lines):
+                    self.assertTrue(spec_grill_tpl_lines[idx + 1].strip(), f"blank line below heading at line {idx + 1}")
+        self.assertIn("/agy-dev:spec-grill", swarm_run_skill)
         self.assertIn("references/engineering-probe.md", to_spec_skill)
         self.assertIn("references/engineering-run.md", swarm_run_skill)
         self.assertIn("references/knowledge-workflow.md", swarm_run_skill)

@@ -1,12 +1,12 @@
 ---
 name: swarm-run
-description: "Executes delivery and independent blind review for software engineering and everyday knowledge-work tasks from a /agy-dev:to-spec brief or settled session plan (/agy-dev:grilling, /plan, ui-audit, roadmap slices, or /agy-dev:debug-fix diagnoses), routing by task intent to on-demand domain lenses powered by dynamic run_workflow and native /swarm. 用于规划或需求收敛后进入执行交付与独立盲审（研发改动或学习办公文档）；勿用于需求追问、长期路线图规划或仓库发版。"
+description: "Executes delivery and independent blind review for software engineering and everyday knowledge-work tasks from a /agy-dev:to-spec or /agy-dev:spec-grill spec, or a settled session plan (/agy-dev:grilling, /plan, ui-audit, roadmap slices, or /agy-dev:debug-fix diagnoses), routing by task intent to on-demand domain lenses powered by dynamic run_workflow and native /swarm. 用于规划或需求收敛后进入执行交付与独立盲审（研发改动或学习办公文档）；勿用于需求追问、长期路线图规划或仓库发版。"
 ---
 
 # swarm-run · 双模执行与独立盲审
 
 围绕「交付执行 + 独立盲审」完成任务闭环，同时服务软件研发与日常学习办公两类场景。
-入口可读取 `/agy-dev:to-spec` 产出的 `Spec: <8位短码>`（支持 `<短码>/<slug>`、完整 UUID 或绝对路径），也可直接消费当前会话内 `/agy-dev:grilling`、`/plan`、`ui-audit`、路线图切片或 `/agy-dev:debug-fix` 已定结论。
+入口可读取 `/agy-dev:to-spec` 或 `/agy-dev:spec-grill` 产出的 `Spec: <8位短码>`（支持 `<短码>/<slug>`、完整 UUID 或本地 Spec 路径），也可直接消费当前会话内 `/agy-dev:grilling`、`/plan`、`ui-audit`、路线图切片或 `/agy-dev:debug-fix` 已定结论。
 
 ## Workflow
 

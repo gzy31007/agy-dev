@@ -1,6 +1,6 @@
 ---
 name: to-spec
-description: "Synthesizes settled session plans (/agy-dev:grilling, /plan, or prior analysis conclusions) and applicable constraints into a single task brief or execution contract file in AGY session artifacts. 用于规划或需求收敛后、开启干净新会话交付 /agy-dev:swarm-run 之前固化单份交接契约；勿用于需求追问、具体执行落盘、直接修改目标文件或当前会话直接完成的短小直改任务。"
+description: "Synthesizes settled session plans (/agy-dev:grilling, /plan, or prior analysis conclusions) and applicable constraints into a single task brief or execution contract file in AGY session artifacts. 用于规划或需求收敛后、开启干净新会话交付 /agy-dev:swarm-run 之前固化单份交接契约；勿用于需求追问、开场交互共编活 Spec（用 spec-grill）、具体执行落盘、直接修改目标文件或当前会话直接完成的短小直改任务。"
 ---
 
 # to-spec · 规划转单份任务契约
