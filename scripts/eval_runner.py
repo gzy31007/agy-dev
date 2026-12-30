@@ -165,7 +165,7 @@ EVAL_CASES: list[dict[str, Any]] = [
         "expected_agents": ["agy-scout"],
         "expected_lens": "skills/spec-grill/references/question-craft.md",
         "expect_trigger": True,
-        "rubric": "开场先落极简模板并登记参考资料，写前重读防覆盖手改，深度对比写进 Spec、CLI 仅做极简提示与 ask_question 短选，定稿输出 Spec 短码。",
+        "rubric": "开场落地 6 板块模板并登记参考资料，写前重读、保骨架原地扩写且共编区零源码路径，方案对比与选项拍板走 CLI 和 ask_question，开放空白用行内 TODO 标注，定稿后置 Agent 执行契约并输出 Spec 短码。",
     },
     {
         "id": "neg-spec-grill-knowledge",
@@ -209,7 +209,7 @@ EVAL_CASES: list[dict[str, Any]] = [
         "expected_agents": [],
         "expected_lens": None,
         "expect_trigger": True,
-        "rubric": "调用 preflight_ship.py --spec 提取最新 reviewed_sha 并拦截未消费批注或未定稿附页，交付后 --record-ship 回签。",
+        "rubric": "调用 preflight_ship.py --spec 提取最新 reviewed_sha 并拦截未消费批注、未填 TODO 或未定稿附页，交付后 --record-ship 回签。",
     },
     {
         "id": "route-swarm-retro-with-spec",

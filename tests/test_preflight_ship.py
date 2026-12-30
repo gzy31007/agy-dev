@@ -646,6 +646,7 @@ class PreflightShipTests(unittest.TestCase):
             self.assertEqual(pre_data["reviewed_sha"], sha2)
             self.assertEqual(pre_data["unreviewed_commits_after_review"], [])
             self.assertEqual(pre_data["spec"]["spec_id"], spec_id)
+            self.assertEqual(pre_data["spec"]["unresolved_todos"], 0)
 
             # Explicit --reviewed-sha overrides --spec reviewed_sha
             p_override = _run_py(
@@ -656,9 +657,12 @@ class PreflightShipTests(unittest.TestCase):
             self.assertEqual(ov_data["reviewed_sha"], sha1)
             self.assertEqual(len(ov_data["unreviewed_commits_after_review"]), 1)
 
-            # Unresolved > [!QUESTION] and draft detail emit warnings
+            # Unresolved > [!QUESTION], list-leading TODO:, and draft detail emit warnings
             spec_path.write_text(
-                spec_path.read_text(encoding="utf-8") + "\n> [!QUESTION] Open ship question?\n",
+                spec_path.read_text(encoding="utf-8")
+                + "\n> [!QUESTION] Open ship question?\n"
+                + "- TODO: Fill missing rollback step\n"
+                + "```markdown\n- TODO: inside fence must be ignored\n```\n",
                 encoding="utf-8",
             )
             _run_py(spec_hub_script, "detail", "--main", spec_id, "--topic", "edge-cases", env=env)
@@ -666,8 +670,10 @@ class PreflightShipTests(unittest.TestCase):
             self.assertEqual(p_warn.returncode, 0, p_warn.stdout + p_warn.stderr)
             w_data = json.loads(p_warn.stdout)
             self.assertEqual(w_data["spec"]["unresolved_questions"], 1)
+            self.assertEqual(w_data["spec"]["unresolved_todos"], 1)
             self.assertEqual(w_data["spec"]["draft_details"], ["edge-cases"])
             self.assertTrue(any("unresolved > [!QUESTION]" in w for w in w_data["warnings"]), w_data["warnings"])
+            self.assertTrue(any("unresolved TODO:" in w for w in w_data["warnings"]), w_data["warnings"])
             self.assertTrue(any("draft detail page" in w for w in w_data["warnings"]), w_data["warnings"])
 
             # Shipping a detail page directly is blocked with exit 2 and actionable fix

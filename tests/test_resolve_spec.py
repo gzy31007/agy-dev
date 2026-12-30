@@ -202,9 +202,9 @@ class ResolveSpecTests(unittest.TestCase):
             spec_id = json.loads(p_init.stdout)["spec_id"]
             spec_path = Path(json.loads(p_init.stdout)["path"])
 
-            # Add unresolved question & draft detail
+            # Add unresolved question, TODO item & draft detail
             spec_path.write_text(
-                spec_path.read_text(encoding="utf-8") + "\n> [!QUESTION] Confirm index strategy?\n",
+                spec_path.read_text(encoding="utf-8") + "\n> [!QUESTION] Confirm index strategy?\n- TODO: Clarify timeout\n",
                 encoding="utf-8",
             )
             _run_py(spec_hub_script, "detail", "--main", spec_id, "--topic", "ranking", env=env)
@@ -215,8 +215,9 @@ class ResolveSpecTests(unittest.TestCase):
             data = json.loads(p_res.stdout)
             self.assertEqual(data["spec_id"], spec_id)
             self.assertEqual(data["unresolved_questions"], 1)
+            self.assertEqual(data["unresolved_todos"], 1)
             self.assertEqual(len(data["draft_details"]), 1)
-            self.assertEqual(len(data["warnings"]), 2)
+            self.assertEqual(len(data["warnings"]), 3)
 
             # Record run handoff via resolve_spec.py --record
             p_rec = _run_py(

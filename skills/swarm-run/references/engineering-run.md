@@ -5,7 +5,7 @@
 
 ## 1. 仓库规范快扫与分支基线
 
-1. **契约与规范锁定**：若上下文含 `Spec: <ref>`（8 位 ID、slug、`<短码>/<slug>`、UUID 或路径），先运行 `scripts/resolve_spec.py --ref <ref>` 定位主 Spec 并直读主 Spec 及全部 `details/*.md` 细化附页，信任上游契约并仅对既有文件路径与受影响测试做轻量存在性核验；若返回 `unresolved_questions` 或 `draft_details` 告警，开跑前先提示确认。无前置 spec 时快扫 `VERIFICATION.md`、`DESIGN.md`、`CODING_STANDARDS.md`、`GLOSSARY.md`、`docs/adr/*.md`、目标目录 `AGENTS.md` 与 `.agents/rules/*.md`（缺省静默跳过）。
+1. **契约与规范锁定**：若上下文含 `Spec: <ref>`（8 位 ID、slug、`<短码>/<slug>`、UUID 或路径），先运行 `scripts/resolve_spec.py --ref <ref>` 定位主 Spec 并直读主 Spec 及全部 `details/*.md` 细化附页，信任上游契约并仅对既有文件路径与受影响测试做轻量存在性核验；若返回 `unresolved_questions`、`unresolved_todos` 或 `draft_details` 告警，开跑前先提示确认。无前置 spec 时快扫 `VERIFICATION.md`、`DESIGN.md`、`CODING_STANDARDS.md`、`GLOSSARY.md`、`docs/adr/*.md`、目标目录 `AGENTS.md` 与 `.agents/rules/*.md`（缺省静默跳过）。
 2. **路线与要素透传**：锁定条款作阻断项，未锁定主观润色归非阻塞建议。上游已定实现路线、复用方案或 Prototype 路径与保留要素一并内联进编码与审查 `brief`；编码须按项目规范重写而避免照搬草稿代码，审查按锁定要素核对还原度。
 3. **广度只读摸底**：跨波次切分或无契约直入且需多文件摸底时，现场拼装动态 `run_workflow` 短脚本（带 `with_budget`），并行调用 `agy-scout`（仅具备 `[read_file, search_web]`，无目录列举或命令行工具）。探索陌生目录或外部仓库前，由主控按完整模块或技能包目录一次性列齐关键文件路径清单传入 `brief`（避免手选遗漏核心入口文件导致多轮补读）；多路并行派单须显式划清互斥文件边界以防跨路重读，总行数极少（如不足百行）的短规范文档直接并入相邻侦察或主会话单轮直读，不单独拆子代理；仅要求返回「文件路径、关键接口/符号与受影响测试」精简清单：
 

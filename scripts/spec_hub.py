@@ -33,6 +33,25 @@ SPEC_META_RE = re.compile(r"^\s*<!--\s*agy-spec-meta:\s*(.+?)\s*-->\s*$", re.I)
 DETAIL_META_RE = re.compile(r"^\s*<!--\s*agy-detail-meta:\s*(.+?)\s*-->\s*$", re.I)
 TOP_STATUS_RE = re.compile(r"^> \[!(?:TODO|WIP|DONE|SUCCESS)\]")
 QUESTION_CALLOUT_RE = re.compile(r"^\s*>\s*\[!QUESTION\](?:\s|$)")
+TODO_ITEM_RE = re.compile(r"^\s*(?:[-*]|\d+\.)\s+TODO:")
+
+_GRILL_TEMPLATE_PATH = Path(__file__).resolve().parent.parent / "skills" / "spec-grill" / "assets" / "spec-template.md"
+_GRILL_TEMPLATE_FALLBACK_BODY = (
+    "# <待命名> - 活 Spec\n"
+    "> [!TODO] 起草中 | 填完下方想法后保存 (:w), 回左侧 CLI 推进; 任意处可用 `> [!QUESTION]` 留批注\n"
+    "## 背景与痛点\n"
+    "- (现状哪里不顺手, 为什么现在要改)\n"
+    "## 期望行为与场景\n"
+    "- (按 \"当 ... 时, 期望 ...; 如果 ... 出错, 则 ...\" 写清主路径与异常)\n"
+    "## 约束与已知坑 (选填)\n"
+    "- (技术限制, 须保留的旧行为或已知隐患)\n"
+    "## 验收标准 (选填)\n"
+    "- (做成什么样算满意, 可观测的结果是什么)\n"
+    "## 明确不做 (选填)\n"
+    "- (明确排除的范围或延后项)\n"
+    "## 参考资料\n"
+    "- (AI 自动填入开场附带的文件路径或链接; 没有可留空)\n"
+)
 
 HANDOFF_HEADING = "## Dev Loop 交接记录"
 DETAILS_SUBHEADING = "### 细化附页"
@@ -285,13 +304,13 @@ def _format_detail_meta_line(main_id: str, topic: str, status: str) -> str:
     return f"<!-- agy-detail-meta: main={main_id}; topic={topic}; status={status} -->"
 
 
-def scan_unresolved_questions(path: Path) -> int:
-    """Count > [!QUESTION] lines outside fenced code blocks."""
+def _iter_non_fenced_lines(path: Path) -> list[str]:
+    """Read lines outside Markdown fenced code blocks (``` or ~~~)."""
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return 0
-    count = 0
+        return []
+    out: list[str] = []
     in_fence = False
     fence_char = ""
     fence_len = 0
@@ -312,9 +331,18 @@ def scan_unresolved_questions(path: Path) -> int:
                 fence_char = ""
                 fence_len = 0
             continue
-        if QUESTION_CALLOUT_RE.match(line):
-            count += 1
-    return count
+        out.append(line)
+    return out
+
+
+def scan_unresolved_questions(path: Path) -> int:
+    """Count > [!QUESTION] lines outside fenced code blocks."""
+    return sum(1 for line in _iter_non_fenced_lines(path) if QUESTION_CALLOUT_RE.match(line))
+
+
+def scan_unresolved_todos(path: Path) -> int:
+    """Count list-item leading uppercase TODO: lines outside fenced code blocks."""
+    return sum(1 for line in _iter_non_fenced_lines(path) if TODO_ITEM_RE.match(line))
 
 
 def split_human_and_footer(text: str) -> tuple[str, str, bool]:
@@ -590,12 +618,14 @@ def _scan_detail_files(main_spec_path: Path) -> tuple[list[dict[str, Any]], list
             status = dmeta.get("status") or "draft"
             sessions = parse_source_sessions(lines)
             q_count = scan_unresolved_questions(p)
+            t_count = scan_unresolved_todos(p)
             details.append({
                 "topic": topic,
                 "path": str(p.resolve()),
                 "rel_path": f"details/{p.name}",
                 "status": status,
                 "unresolved_questions": q_count,
+                "unresolved_todos": t_count,
                 "source_sessions": sessions,
             })
     draft_details = [d for d in details if d["status"] != "done"]
@@ -611,10 +641,13 @@ def inspect_spec_file(path: Path, source: str = "hub") -> dict[str, Any]:
     dmeta = parse_detail_meta(lines)
     if dmeta is not None:
         q_count = scan_unresolved_questions(resolved)
+        t_count = scan_unresolved_todos(resolved)
         main_path = (resolved.parent.parent / "spec.md").resolve()
         warnings: list[str] = []
         if q_count > 0:
             warnings.append(f"Found {q_count} unresolved > [!QUESTION] annotation(s) in detail '{dmeta.get('topic') or resolved.stem}'.")
+        if t_count > 0:
+            warnings.append(f"Found {t_count} unresolved TODO: item(s) in detail '{dmeta.get('topic') or resolved.stem}'.")
         return {
             "kind": "detail",
             "source": source,
@@ -627,6 +660,7 @@ def inspect_spec_file(path: Path, source: str = "hub") -> dict[str, Any]:
             "conversation_id": sessions[0] if sessions else _infer_conv_id_from_path(resolved),
             "source_sessions": sessions,
             "unresolved_questions": q_count,
+            "unresolved_todos": t_count,
             "warnings": warnings,
         }
 
@@ -654,11 +688,17 @@ def inspect_spec_file(path: Path, source: str = "hub") -> dict[str, Any]:
     details, draft_details = _scan_detail_files(resolved) if resolved.name == "spec.md" else ([], [])
     main_q = scan_unresolved_questions(resolved)
     total_q = main_q + sum(int(d["unresolved_questions"]) for d in details)
+    main_t = scan_unresolved_todos(resolved)
+    total_t = main_t + sum(int(d["unresolved_todos"]) for d in details)
 
     warnings = []
     if total_q > 0:
         warnings.append(
             f"Found {total_q} unresolved > [!QUESTION] annotation(s) in Spec/details; resolve or confirm before proceeding."
+        )
+    if total_t > 0:
+        warnings.append(
+            f"Found {total_t} unresolved TODO: item(s) in Spec/details; fill or confirm before proceeding."
         )
     if draft_details:
         topics = ", ".join(str(d["topic"]) for d in draft_details)
@@ -686,6 +726,7 @@ def inspect_spec_file(path: Path, source: str = "hub") -> dict[str, Any]:
         "reviewed_sha": latest_reviewed_sha,
         "shipped_ref": latest_shipped_ref,
         "unresolved_questions": total_q,
+        "unresolved_todos": total_t,
         "warnings": warnings,
     }
 
@@ -1035,6 +1076,27 @@ def _allocate_spec_id(
     return secrets.token_hex(4)
 
 
+def _load_grill_template_body(template_path: Path | None = None) -> str:
+    """Load grill Spec body from assets/spec-template.md (stripping metadata comments) with inline fallback."""
+    target = template_path or _GRILL_TEMPLATE_PATH
+    try:
+        if target.is_file():
+            raw_lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+            start_idx = 0
+            while start_idx < min(4, len(raw_lines)):
+                ln = raw_lines[start_idx]
+                if ln.lstrip("\ufeff").startswith("<!-- agy-source-sessions:") or ln.lstrip().startswith("<!-- agy-spec-meta:"):
+                    start_idx += 1
+                    continue
+                break
+            body = "\n".join(raw_lines[start_idx:]).rstrip("\r\n")
+            if body:
+                return body + "\n"
+    except OSError:
+        pass
+    return _GRILL_TEMPLATE_FALLBACK_BODY
+
+
 def _default_spec_body(title: str, template: str, status: str) -> str:
     if template == "to-spec":
         callout = "> [!DONE] 定稿封板 | 已固化开发执行契约, 可交由 /agy-dev:swarm-run 执行" if status == "ready" else "> [!TODO] 起草中 | 待补全契约正文"
@@ -1057,16 +1119,7 @@ def _default_spec_body(title: str, template: str, status: str) -> str:
     if template == "empty":
         callout = "> [!DONE] 定稿封板" if status == "ready" else "> [!TODO] 起草中"
         return f"# {title}\n{callout}\n"
-    return (
-        f"# {title} - 活 Spec\n"
-        "> [!TODO] 起草中 | 填完下方想法后保存 (:w), 回左侧 CLI 推进; 任意处可用 `> [!QUESTION]` 留批注\n"
-        "## 我想做什么\n"
-        "- (用几句话写下痛点或想要的新能力)\n"
-        "## 明确不做 (选填)\n"
-        "- (先想到的边界或不想碰的模块, 没有可留空)\n"
-        "## 参考资料\n"
-        "- (AI 自动填入开场附带的文件路径或链接; 没有可留空)\n"
-    )
+    return _load_grill_template_body().replace("<待命名>", title, 1)
 
 
 def _is_within(child: Path, parent: Path) -> bool:
@@ -1356,8 +1409,10 @@ def create_or_resume_detail(
         + "## 承接主 Spec 边界\n"
         + f"- 主 Spec: {main_id} ([spec.md](../spec.md))\n"
         + summary_block
-        + "## 细化目标与待决项\n"
-        + "- (待补充)\n"
+        + "## 细化场景与行为\n"
+        + "- (按 \"当 ... 时, 期望 ...; 如果 ... 出错, 则 ...\" 写清本专项的主路径与异常)\n"
+        + "## 约束与验收 (选填)\n"
+        + "- (本专项的边界约束与可观测结果)\n"
     )
     atomic_write_text(detail_path, detail_content)
 
@@ -1787,6 +1842,7 @@ def list_specs(
             "reviewed_sha": s["reviewed_sha"],
             "shipped_ref": s["shipped_ref"],
             "unresolved_questions": s["unresolved_questions"],
+            "unresolved_todos": s["unresolved_todos"],
             "draft_details_count": len(s.get("draft_details", [])),
             "path": s["path"],
         }

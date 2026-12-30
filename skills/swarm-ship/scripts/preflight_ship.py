@@ -319,6 +319,7 @@ def preflight_ship(
                 "status": spec_info.get("status", ""),
                 "reviewed_sha": spec_reviewed,
                 "unresolved_questions": int(spec_info.get("unresolved_questions") or 0),
+                "unresolved_todos": int(spec_info.get("unresolved_todos") or 0),
                 "draft_details": [str(d.get("topic") or "") for d in spec_info.get("draft_details", [])],
                 "details_count": len(spec_info.get("details", [])),
             }

@@ -11,7 +11,7 @@ description: "Executes delivery and independent blind review for software engine
 ## Workflow
 
 1. **载入契约、细化附页与告警确认**：若上下文提供 `Spec: <ref>`，先运行 `scripts/resolve_spec.py --ref <ref>` 定位主 Spec，直读主 Spec 正文及 `details` 清单中的全部细化附页（仅对既有输入路径做轻量存在性核验，避免重复通读全量材料；若 Spec 含双链关联老 Spec，仅按需只读锚点，严禁递归展开全文）。
-   若 `resolve_spec.py` 返回非空 `unresolved_questions`、`draft_details` 或 `warnings`，开跑前先提示用户确认是否带告警继续或先回 `/agy-dev:spec-grill` 收口；无前置契约时按对应领域透镜快速盘点规范、资料与豁免项。
+   若 `resolve_spec.py` 返回非空 `unresolved_questions`、`unresolved_todos`、`draft_details` 或 `warnings`，开跑前先提示用户确认是否带告警继续或先回 `/agy-dev:spec-grill` 收口；无前置契约时按对应领域透镜快速盘点规范、资料与豁免项。
 2. **按任务本质语义分流**：严禁以 `.git` 目录存在与否推断场景，一律按目标与交付物语义分流：
    - 涉及代码、配置、构建、测试或架构改动 → 走研发执行路径（加载 `references/engineering-run.md`）。
    - 涉及调研、论文、报告、学习笔记、制度方案或文档编撰 → 走知识与文档路径（加载 `references/knowledge-workflow.md`）。

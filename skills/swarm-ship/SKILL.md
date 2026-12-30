@@ -10,7 +10,7 @@ disable-model-invocation: true
 
 ## Workflow
 
-1. **运行机械预检**：先执行零依赖预检脚本核查工作树、分支基线、主干分叉、敏感信息、审后未审提交、标签冲突及 Spec 告警。若入口携带 `Spec: <ref>`，直接传 `--spec <ref>` 自动读取 Spec 最新 `reviewed_sha`（显式 `--reviewed-sha` 优先）并扫描未消费 `> [!QUESTION]` 批注与未定稿 `draft_details`（严禁对细化附页直接发版）。返回 `BLOCKED`（退出码 `2`）时按 `blockers[].fix` 原样汇报并停手，严禁跳过预检。
+1. **运行机械预检**：先执行零依赖预检脚本核查工作树、分支基线、主干分叉、敏感信息、审后未审提交、标签冲突及 Spec 告警。若入口携带 `Spec: <ref>`，直接传 `--spec <ref>` 自动读取 Spec 最新 `reviewed_sha`（显式 `--reviewed-sha` 优先）并扫描未消费 `> [!QUESTION]` 批注、未填 `TODO:` 与未定稿 `draft_details`（严禁对细化附页直接发版）。返回 `BLOCKED`（退出码 `2`）时按 `blockers[].fix` 原样汇报并停手，严禁跳过预检。
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 <swarm-ship-dir>/scripts/preflight_ship.py --cwd . --mode <merge|release|pr> [--spec <Spec短码或路径>] [--base <主干>] [--tag vX.Y.Z] [--reviewed-sha <已审SHA>]
@@ -20,7 +20,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 <swarm-ship-dir>/scripts/preflight_ship.py --c
 
 | 摘要块 | 必填内容 |
 | --- | --- |
-| `改动概览` | 目标模式、当前分支、目标主干、`HEAD` SHA、待交付文件清单（超截断上限标明总数）；若 `local_base_ahead > 0`、`stacked_branches`、`unreviewed_commits_after_review`、`unresolved_questions` 或 `draft_details` 非空，须逐项显式标出 |
+| `改动概览` | 目标模式、当前分支、目标主干、`HEAD` SHA、待交付文件清单（超截断上限标明总数）；若 `local_base_ahead > 0`、`stacked_branches`、`unreviewed_commits_after_review`、`unresolved_questions`、`unresolved_todos` 或 `draft_details` 非空，须逐项显式标出 |
 | `实跑证据` | 本次交付前通过的校验、构建与测试结果（带 Spec 时同步采信其底部实跑记录与验收判据） |
 | `风险与回滚` | 可逆性评估（本地合入可逆、远端标签与 Release 难逆）、审后未审改动或遗留批注风险提示与一条可执行回滚命令 |
 
@@ -45,7 +45,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 <swarm-ship-dir>/scripts/preflight_ship.py --c
 ## Gotchas
 
 - **严禁强推与改写远端历史**：任何情况下禁止使用 `--force` 或 `--force-with-lease` 覆盖共享主干与已发标签；检测到 `BASE_DIVERGED` 必须先在特性分支同步主干并复测。
-- **审后追增与 Spec 告警必拦停**：检出未审提交、未消费 `> [!QUESTION]` 批注、未定稿 `draft_details` 或 `local_base_ahead` / `stacked_branches` 告警时，严禁套用免确认豁免，须停下确认。
+- **审后追增与 Spec 告警必拦停**：检出未审提交、未消费 `> [!QUESTION]` 批注、未填 `TODO:`、未定稿 `draft_details` 或 `local_base_ahead` / `stacked_branches` 告警时，严禁套用免确认豁免，须停下确认。
 - **远端推送与发版标签守边界**：未显式授权推送远端时默认停在本地；打 `vX.Y.Z` 单向门标签前须核对版本号文件全部同步且测试全绿。
 - **跨会话发版零翻日志**：新会话执行交付仅读 Spec 与 Git 预检结果，严禁翻读原始 `transcript.jsonl`。
 - **同会话重装后直读磁盘最新版**：在同一会话内更新或重装本地插件后，后续斜杠调用可能仍注入启动时缓存的正文；须先直读磁盘最新版 `SKILL.md` 或新开会话后再执行。

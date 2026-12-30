@@ -497,8 +497,12 @@ class RepoContractTests(unittest.TestCase):
         self.assertIn("references/question-craft.md", spec_grill_skill)
         self.assertIn("ask_question", spec_grill_skill)
         self.assertIn("with_budget", spec_grill_skill)
-        self.assertIn("本轮改动速览", spec_grill_skill)
-        self.assertIn("待你拍板", spec_grill_skill)
+        self.assertIn("保骨架原地扩写", spec_grill_skill)
+        self.assertIn("## Agent 执行契约", spec_grill_skill)
+        self.assertIn("TODO:", spec_grill_skill)
+        self.assertIn("1. 2. 3.", spec_grill_skill)
+        for retired in ("本轮改动速览", "待你拍板", "上活下稳", "工程契约附录"):
+            self.assertNotIn(retired, spec_grill_skill, f"retired co-editing term {retired!r} in spec-grill/SKILL.md")
         self.assertIn("短词短句分要点", spec_grill_skill)
         self.assertIn("封板前主动查漏补缺", spec_grill_skill)
         self.assertIn("跳过 `ask_question`", spec_grill_skill)
@@ -507,7 +511,17 @@ class RepoContractTests(unittest.TestCase):
         self.assertIn("`「」`", spec_grill_skill)
         spec_grill_tpl_text = spec_grill_tpl.read_text(encoding="utf-8")
         spec_grill_tpl_lines = spec_grill_tpl_text.splitlines()
+        self.assertEqual(len(spec_grill_tpl_lines), 16)
         self.assertLessEqual(len(spec_grill_tpl_lines), 20)
+        for section in (
+            "## 背景与痛点",
+            "## 期望行为与场景",
+            "## 约束与已知坑 (选填)",
+            "## 验收标准 (选填)",
+            "## 明确不做 (选填)",
+            "## 参考资料",
+        ):
+            self.assertIn(section, spec_grill_tpl_text)
         self.assertNotIn("- [", spec_grill_tpl_text)
         for fullwidth in ("，", "。", "：", "；", "（", "）", "？", "！", "、", "「", "」", "·", "—", "“", "”", "‘", "’", "【", "】"):
             self.assertNotIn(fullwidth, spec_grill_tpl_text, f"fullwidth punctuation {fullwidth!r} in spec-template.md")
@@ -518,6 +532,8 @@ class RepoContractTests(unittest.TestCase):
                 if idx + 1 < len(spec_grill_tpl_lines):
                     self.assertTrue(spec_grill_tpl_lines[idx + 1].strip(), f"blank line below heading at line {idx + 1}")
         self.assertIn("/agy-dev:spec-grill", swarm_run_skill)
+        self.assertIn("unresolved_todos", swarm_run_skill)
+        self.assertIn("unresolved_todos", (REPO_ROOT / "skills" / "swarm-ship" / "SKILL.md").read_text(encoding="utf-8"))
         self.assertIn("references/engineering-probe.md", to_spec_skill)
         self.assertIn("references/engineering-run.md", swarm_run_skill)
         self.assertIn("references/knowledge-workflow.md", swarm_run_skill)
@@ -527,6 +543,7 @@ class RepoContractTests(unittest.TestCase):
         self.assertIn("Grilling 有效性审计", retro_reader)
 
         eng_run_text = eng_run.read_text(encoding="utf-8")
+        self.assertIn("unresolved_todos", eng_run_text)
         knowledge_text = knowledge_wf.read_text(encoding="utf-8")
         for name, text in (
             ("engineering-run.md", eng_run_text),

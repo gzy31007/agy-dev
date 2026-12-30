@@ -577,6 +577,102 @@ class SpecHubTests(unittest.TestCase):
             self.assertEqual(json.loads(p_bad_link.stdout).get("code"), "INVALID_LINK_TARGET_ID")
             self.assertFalse(list((spec_root / "sec-repo").glob("*-no-orphan")))
 
+    def test_grill_template_ssot_detail_skeleton_and_todo_scanning(self) -> None:
+        s1 = "f0f0f0f0-1111-4111-8111-111111111111"
+        tpl_path = REPO_ROOT / "skills" / "spec-grill" / "assets" / "spec-template.md"
+        tpl_body = "\n".join(tpl_path.read_text(encoding="utf-8").splitlines()[2:]) + "\n"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            spec_root = root / "specs"
+            work_dir = root / "demo-todo"
+            work_dir.mkdir()
+            env = _clean_env(root, conv_id=s1, root_id=s1, spec_root=spec_root)
+
+            # 1. init default grill body matches assets/spec-template.md byte-for-byte (with title substituted)
+            p_init = _run_py(SPEC_HUB_SCRIPT, "init", "--cwd", str(work_dir), "--slug", "todo-check", env=env)
+            self.assertEqual(p_init.returncode, 0, p_init.stdout + p_init.stderr)
+            created = json.loads(p_init.stdout)
+            spec_id = created["spec_id"]
+            spec_path = Path(created["path"])
+            spec_body = "\n".join(spec_path.read_text(encoding="utf-8").splitlines()[2:]) + "\n"
+            self.assertEqual(spec_body, tpl_body.replace("<待命名>", "todo-check", 1))
+
+            # 2. Standalone copy of spec_hub.py (without assets/spec-template.md) falls back identically
+            standalone_dir = root / "standalone"
+            standalone_dir.mkdir()
+            standalone_script = standalone_dir / "spec_hub.py"
+            shutil.copy2(SPEC_HUB_SCRIPT, standalone_script)
+            p_fb = _run_py(standalone_script, "init", "--cwd", str(work_dir), "--slug", "fallback-check", env=env)
+            self.assertEqual(p_fb.returncode, 0, p_fb.stdout + p_fb.stderr)
+            fb_path = Path(json.loads(p_fb.stdout)["path"])
+            fb_body = "\n".join(fb_path.read_text(encoding="utf-8").splitlines()[2:]) + "\n"
+            self.assertEqual(fb_body, tpl_body.replace("<待命名>", "fallback-check", 1))
+
+            # 3. Detail template drops 待决项 and adopts the 3-section skeleton
+            p_det = _run_py(SPEC_HUB_SCRIPT, "detail", "--main", spec_id, "--topic", "edge-flow", env=env)
+            self.assertEqual(p_det.returncode, 0, p_det.stdout + p_det.stderr)
+            det_path = Path(json.loads(p_det.stdout)["path"])
+            det_text = det_path.read_text(encoding="utf-8")
+            self.assertNotIn("待决项", det_text)
+            for heading in ("## 承接主 Spec 边界", "## 细化场景与行为", "## 约束与验收 (选填)"):
+                self.assertIn(heading, det_text)
+
+            # Baseline has zero unresolved TODOs (top > [!TODO] callout must not false-positive)
+            p_base = _run_py(SPEC_HUB_SCRIPT, "resolve", "--ref", spec_id, env=env)
+            self.assertEqual(p_base.returncode, 0, p_base.stdout + p_base.stderr)
+            self.assertEqual(json.loads(p_base.stdout)["unresolved_todos"], 0)
+
+            # 4. Positive + negative TODO scanning cases across main Spec and detail page
+            human_part, sep, footer_part = spec_path.read_text(encoding="utf-8").partition("\n\n---\n")
+            todo_sample = (
+                "\n"
+                "- TODO: 补充错误降级策略\n"
+                "  * TODO: 写明并发上限\n"
+                "1. TODO: 补充步骤一\n"
+                "- 普通列表里提到 TODO: 不在行首\n"
+                "- todo: 小写不计入\n"
+                "TODO: 顶格正文不算列表项\n"
+                "正文段落里顺带提到 TODO: 不误报\n"
+                "```markdown\n"
+                "- TODO: backtick fence ignored\n"
+                "1. TODO: backtick ordered ignored\n"
+                "```\n"
+                "~~~\n"
+                "* TODO: tilde fence ignored\n"
+                "~~~\n"
+            )
+            spec_path.write_text(human_part + todo_sample + sep + footer_part, encoding="utf-8")
+            det_path.write_text(det_text + "  2. TODO:补充附页异常分支\n", encoding="utf-8")
+
+            p_res = _run_py(SPEC_HUB_SCRIPT, "resolve", "--ref", spec_id, env=env)
+            self.assertEqual(p_res.returncode, 0, p_res.stdout + p_res.stderr)
+            res_data = json.loads(p_res.stdout)
+            self.assertEqual(res_data["unresolved_todos"], 4)
+            self.assertEqual(res_data["details"][0]["unresolved_todos"], 1)
+            self.assertTrue(any("4 unresolved TODO: item(s)" in w for w in res_data["warnings"]), res_data["warnings"])
+
+            # Direct detail resolve reports 1 TODO + warning
+            p_res_det = _run_py(SPEC_HUB_SCRIPT, "resolve", "--ref", f"{spec_id}/details/edge-flow", env=env)
+            self.assertEqual(p_res_det.returncode, 0, p_res_det.stdout + p_res_det.stderr)
+            det_data = json.loads(p_res_det.stdout)
+            self.assertEqual(det_data["unresolved_todos"], 1)
+            self.assertTrue(any("1 unresolved TODO: item(s)" in w for w in det_data["warnings"]), det_data["warnings"])
+
+            # list surfaces unresolved_todos
+            p_list = _run_py(SPEC_HUB_SCRIPT, "list", "--cwd", str(work_dir), env=env)
+            self.assertEqual(p_list.returncode, 0, p_list.stdout + p_list.stderr)
+            listed = {item["spec_id"]: item for item in json.loads(p_list.stdout)["specs"]}
+            self.assertEqual(listed[spec_id]["unresolved_todos"], 4)
+
+            # Cleaning all real list-leading TODOs clears count & warning
+            spec_path.write_text(human_part + "\n- 普通列表里提到 TODO: 不在行首\n" + sep + footer_part, encoding="utf-8")
+            det_path.write_text(det_text, encoding="utf-8")
+            p_clean = _run_py(SPEC_HUB_SCRIPT, "resolve", "--ref", spec_id, env=env)
+            self.assertEqual(p_clean.returncode, 0, p_clean.stdout + p_clean.stderr)
+            clean_data = json.loads(p_clean.stdout)
+            self.assertEqual(clean_data["unresolved_todos"], 0)
+            self.assertFalse(any("TODO:" in w for w in clean_data["warnings"]), clean_data["warnings"])
+
 
 if __name__ == "__main__":
     unittest.main()
