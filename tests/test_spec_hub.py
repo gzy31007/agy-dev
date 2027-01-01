@@ -248,9 +248,16 @@ class SpecHubTests(unittest.TestCase):
             self.assertEqual([d["topic"] for d in checked["draft_details"]], ["retry-policy", "webhook-sig"])
             self.assertEqual(len(checked["warnings"]), 2)
 
-            # Finalize detail 1 after removing question; main Spec human body stays byte-identical
+            # Finalize detail 1 after removing question and replacing template placeholders; main Spec human body stays byte-identical
+            d1_lines = detail1_path.read_text(encoding="utf-8").splitlines()
             detail1_path.write_text(
-                detail1_path.read_text(encoding="utf-8").replace("> [!QUESTION] Should max retries be 3 or 5?\n", ""),
+                "\n".join(d1_lines[:4])
+                + "\n## 承接主 Spec 边界\n"
+                + f"- 主 Spec: {main_id} ([spec.md](../spec.md))\n"
+                + "## 细化场景与行为\n"
+                + "- 失败后按指数退避最多重试 3 次, 超限告警\n"
+                + "## 约束与验收 (选填)\n"
+                + "- 单次退避不超过 30s\n",
                 encoding="utf-8",
             )
             human_before = main_path.read_text(encoding="utf-8").split("\n\n---\n", 1)[0].split("\n", 2)[2]
@@ -380,7 +387,7 @@ class SpecHubTests(unittest.TestCase):
             self.assertIn("## Dev Loop 交接记录", footer)
             self.assertIn("reviewed:abcd1234", footer)
 
-            # Now test a hub spec where status callout IS present -> transitions cleanly
+            # Now test a hub spec where status callout IS present -> fill, finalize, review, ship cleanly
             spec_root = root / "specs"
             work_dir = root / "proj-status"
             work_dir.mkdir()
@@ -388,20 +395,32 @@ class SpecHubTests(unittest.TestCase):
             p_init = _run_py(SPEC_HUB_SCRIPT, "init", "--cwd", str(work_dir), "--slug", "status-flow", env=env_hub)
             hub_path = Path(json.loads(p_init.stdout)["path"])
             hub_id = json.loads(p_init.stdout)["spec_id"]
-            # Capture everything after the status callout line
-            body_below_callout = "\n".join(hub_path.read_text(encoding="utf-8").splitlines()[4:])
+            h_lines = hub_path.read_text(encoding="utf-8").splitlines()
+            hub_path.write_text(
+                "\n".join(h_lines[:4])
+                + "\n## 背景与痛点\n- 状态流转需要明确边界\n"
+                + "## 期望行为与场景\n- 当定稿并审查通过后状态依次流转\n"
+                + "\n---\n## Agent 执行契约\n- [ ] 状态流转单测通过\n",
+                encoding="utf-8",
+            )
+            p_ready = _run_py(SPEC_HUB_SCRIPT, "record", "--ref", hub_id, "--stage", "grill", "--status", "ready", env=env_hub)
+            self.assertEqual(p_ready.returncode, 0, p_ready.stdout + p_ready.stderr)
+            # Capture everything after the status callout line (excluding footer)
+            body_below_callout = "\n".join(hub_path.read_text(encoding="utf-8").split("\n\n---\n## Dev Loop", 1)[0].splitlines()[4:])
 
-            _run_py(SPEC_HUB_SCRIPT, "record", "--ref", hub_id, "--stage", "run", "--branch", "feat/x", "--reviewed-sha", "1234abcd", env=env_hub)
+            p_rev = _run_py(SPEC_HUB_SCRIPT, "record", "--ref", hub_id, "--stage", "run", "--branch", "feat/x", "--reviewed-sha", "1234abcd", env=env_hub)
+            self.assertEqual(p_rev.returncode, 0, p_rev.stdout + p_rev.stderr)
             lines_rev = hub_path.read_text(encoding="utf-8").splitlines()
             self.assertTrue(lines_rev[3].startswith("> [!WIP] 已审待发版"), lines_rev[3])
             self.assertIn("status=reviewed", lines_rev[1])
 
-            _run_py(SPEC_HUB_SCRIPT, "record", "--ref", hub_id, "--stage", "ship", "--shipped", "v1.0.0", env=env_hub)
+            p_ship = _run_py(SPEC_HUB_SCRIPT, "record", "--ref", hub_id, "--stage", "ship", "--shipped", "v1.0.0", env=env_hub)
+            self.assertEqual(p_ship.returncode, 0, p_ship.stdout + p_ship.stderr)
             after_ship = hub_path.read_text(encoding="utf-8")
             lines_ship = after_ship.splitlines()
             self.assertTrue(lines_ship[3].startswith("> [!SUCCESS] 已交付"), lines_ship[3])
             self.assertIn("status=shipped", lines_ship[1])
-            body_after_ship = "\n".join(after_ship.split("\n\n---\n", 1)[0].splitlines()[4:])
+            body_after_ship = "\n".join(after_ship.split("\n\n---\n## Dev Loop", 1)[0].splitlines()[4:])
             self.assertEqual(body_after_ship, body_below_callout)
 
     def test_cross_project_slug_disambiguation_and_standalone_symlink_cli_import(self) -> None:
@@ -514,12 +533,43 @@ class SpecHubTests(unittest.TestCase):
                 self.assertTrue(err_data.get("fix"))
             self.assertEqual(Path(det_data["path"]).read_bytes(), det_before)
 
-            # Finalizing sidecar detail auto-registers status:done in main Spec
+            # Finalizing sidecar detail requires replacing template placeholders first
+            det_path = Path(det_data["path"])
+            d_lines = det_path.read_text(encoding="utf-8").splitlines()
+            det_path.write_text(
+                "\n".join(d_lines[:4])
+                + "\n## 承接主 Spec 边界\n"
+                + f"- 主 Spec: {draft_id} ([spec.md](../spec.md))\n"
+                + "## 细化场景与行为\n"
+                + "- 接口返回 v2 结构并校验必填字段\n",
+                encoding="utf-8",
+            )
             p_done = _run_py(SPEC_HUB_SCRIPT, "detail-done", "--ref", f"{draft_id}/details/api-v2.md", "--note", "locked", env=env2)
             self.assertEqual(p_done.returncode, 0, p_done.stdout + p_done.stderr)
             self.assertIn("- [api-v2](details/api-v2.md) | status:done", Path(draft_data["path"]).read_text(encoding="utf-8"))
 
-            # 5. record --extra-sessions merges upstream checkpoint UUIDs (anti-pattern 7)
+            # 5. Draft v2 spec rejects skipping finalization before recording reviewed SHA
+            p_skip = _run_py(
+                SPEC_HUB_SCRIPT, "record", "--ref", draft_id, "--stage", "run", "--reviewed-sha", "aabbccdd", env=env1
+            )
+            self.assertEqual(p_skip.returncode, 2)
+            self.assertEqual(json.loads(p_skip.stdout).get("code"), "UNFINALIZED_SPEC")
+
+            # After filling body and finalizing, record --extra-sessions merges upstream checkpoint UUIDs
+            d_main = Path(draft_data["path"])
+            m_lines = d_main.read_text(encoding="utf-8").splitlines()
+            footer_part = d_main.read_text(encoding="utf-8").split("\n\n---\n## Dev Loop", 1)[1]
+            d_main.write_text(
+                "\n".join(m_lines[:2])
+                + "\n# api-v2-spec - 活 Spec\n"
+                + m_lines[3]
+                + "\n## 背景与痛点\n- 升级协议字段\n## 期望行为与场景\n- 校验通过后落盘\n\n---\n## Agent 执行契约\n- [ ] 单测全绿\n\n---\n## Dev Loop"
+                + footer_part,
+                encoding="utf-8",
+            )
+            p_fin = _run_py(SPEC_HUB_SCRIPT, "record", "--ref", draft_id, "--stage", "grill", "--status", "ready", env=env1)
+            self.assertEqual(p_fin.returncode, 0, p_fin.stdout + p_fin.stderr)
+
             p_extra = _run_py(
                 SPEC_HUB_SCRIPT,
                 "record",
@@ -536,8 +586,8 @@ class SpecHubTests(unittest.TestCase):
             self.assertEqual(p_extra.returncode, 0, p_extra.stdout + p_extra.stderr)
             self.assertIn(s3, json.loads(p_extra.stdout)["source_sessions"])
 
-            # 6. init --template to-spec --source-sessions preserves upstream UUIDs & status=ready
-            p_ts = _run_py(
+            # 6. init --template to-spec --status ready is blocked until content is filled and preflight passes
+            p_ts_block = _run_py(
                 SPEC_HUB_SCRIPT,
                 "init",
                 "--cwd",
@@ -552,10 +602,40 @@ class SpecHubTests(unittest.TestCase):
                 s3,
                 env=env1,
             )
+            self.assertEqual(p_ts_block.returncode, 2)
+            self.assertEqual(json.loads(p_ts_block.stdout).get("code"), "READY_REQUIRES_PREFLIGHT")
+
+            p_ts = _run_py(
+                SPEC_HUB_SCRIPT,
+                "init",
+                "--cwd",
+                str(repo),
+                "--slug",
+                "to-spec-plan",
+                "--template",
+                "to-spec",
+                "--source-sessions",
+                s3,
+                env=env1,
+            )
             self.assertEqual(p_ts.returncode, 0, p_ts.stdout + p_ts.stderr)
             ts_data = json.loads(p_ts.stdout)
             self.assertIn(s3, ts_data["source_sessions"])
-            self.assertIn("> [!DONE]", Path(ts_data["path"]).read_text(encoding="utf-8"))
+            ts_path = Path(ts_data["path"])
+            ts_lines = ts_path.read_text(encoding="utf-8").splitlines()
+            ts_path.write_text(
+                "\n".join(ts_lines[:4])
+                + "\n## 1. 目标与范围\n- 落地重构契约\n## 2. 用户豁免项\n- 无\n"
+                + "## 3. 已锁定约束与参考规范\n- 纯标准库实现\n"
+                + "## 4. 输入资料与预期产出\n- scripts/demo.py\n"
+                + "## 5. 验收与独立审校标准\n- unittest 全绿\n## 6. 待确认项与风险\n- 无\n",
+                encoding="utf-8",
+            )
+            p_ts_ready = _run_py(
+                SPEC_HUB_SCRIPT, "record", "--ref", ts_data["spec_id"], "--stage", "grill", "--status", "ready", env=env1
+            )
+            self.assertEqual(p_ts_ready.returncode, 0, p_ts_ready.stdout + p_ts_ready.stderr)
+            self.assertIn("> [!DONE]", ts_path.read_text(encoding="utf-8"))
 
             # 7. UTF-8 BOM file does not lose sessions or duplicate agy-source-sessions on record
             bom_spec = root / "bom-spec.md"
@@ -672,6 +752,167 @@ class SpecHubTests(unittest.TestCase):
             clean_data = json.loads(p_clean.stdout)
             self.assertEqual(clean_data["unresolved_todos"], 0)
             self.assertFalse(any("TODO:" in w for w in clean_data["warnings"]), clean_data["warnings"])
+
+
+    def test_v2_preflight_five_gates_snippet_degradation_and_stale_review_invalidation(self) -> None:
+        s1 = "f1f1f1f1-1111-4111-8111-111111111111"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            spec_root = root / "specs"
+            ext_repo = root / "ext-app"
+            ext_repo.mkdir()
+            (ext_repo / "AGENTS.md").write_text("# External Repo Guide\n", encoding="utf-8")
+            (ext_repo / "consumer.py").write_text("LEGACY_TOKEN = 'old_marker_v1'\n", encoding="utf-8")
+            env = _clean_env(root, conv_id=s1, root_id=s1, spec_root=spec_root)
+
+            # 1. check-snippet: agy-dev repo blocks banned/style words; external repo degrades gracefully
+            bad_snip = "旧版方案不能直接覆盖，已经存在红线。"
+            p_agy = _run_py(SPEC_HUB_SCRIPT, "check-snippet", "--cwd", str(REPO_ROOT), "--text", bad_snip, env=env)
+            self.assertEqual(p_agy.returncode, 2)
+            agy_data = json.loads(p_agy.stdout)
+            self.assertEqual(agy_data["mode"], "agy_dev_repo_rules")
+            self.assertTrue(agy_data["violations"])
+
+            p_ext = _run_py(SPEC_HUB_SCRIPT, "check-snippet", "--cwd", str(ext_repo), "--text", bad_snip, env=env)
+            self.assertEqual(p_ext.returncode, 0, p_ext.stdout + p_ext.stderr)
+            ext_data = json.loads(p_ext.stdout)
+            self.assertEqual(ext_data["mode"], "external_repo_advisory")
+            self.assertIn("AGENTS.md", ext_data["detected_rule_docs"])
+
+            # 2. Living Spec with source path leak + fullwidth punct + placeholder fails preflight without mutating file
+            p_init = _run_py(SPEC_HUB_SCRIPT, "init", "--cwd", str(ext_repo), "--slug", "gate-demo", env=env)
+            spec_id = json.loads(p_init.stdout)["spec_id"]
+            spec_path = Path(json.loads(p_init.stdout)["path"])
+            before_bytes = spec_path.read_bytes()
+            p_fail_ready = _run_py(SPEC_HUB_SCRIPT, "record", "--ref", spec_id, "--stage", "grill", "--status", "ready", env=env)
+            self.assertEqual(p_fail_ready.returncode, 2)
+            self.assertEqual(json.loads(p_fail_ready.stdout).get("code"), "FINALIZE_PREFLIGHT_FAILED")
+            # Original file and draft status strictly preserved on failure
+            self.assertEqual(spec_path.read_bytes(), before_bytes)
+
+            # Inject source leak and fullwidth punctuation in human co-editing section
+            h_lines = spec_path.read_text(encoding="utf-8").splitlines()
+            spec_path.write_text(
+                "\n".join(h_lines[:4])
+                + "\n## 背景与痛点\n- 直接改 scripts/demo.py，导致耦合。\n"
+                + "## 期望行为与场景\n- 修复逻辑\n\n---\n## Agent 执行契约\n- [ ] 单测通过\n",
+                encoding="utf-8",
+            )
+            p_hygiene = _run_py(SPEC_HUB_SCRIPT, "preflight", "--ref", spec_id, "--cwd", str(ext_repo), env=env)
+            self.assertEqual(p_hygiene.returncode, 2)
+            hy_codes = {b["code"] for b in json.loads(p_hygiene.stdout)["blockers"]}
+            self.assertIn("SOURCE_PATH_LEAK", hy_codes)
+            self.assertIn("SPEC_FULLWIDTH_PUNCT", hy_codes)
+
+            # 3. Clean Spec + probe with >=3 core files, external_limit unverified, and cold review timeout -> blocked
+            spec_path.write_text(
+                "\n".join(h_lines[:4])
+                + "\n## 背景与痛点\n- 下游调用方需要统一协议\n"
+                + "## 期望行为与场景\n- 迁移旧标记并保持平滑兼容\n\n---\n## Agent 执行契约\n- [ ] 全量单测通过\n",
+                encoding="utf-8",
+            )
+            probe_bad = {
+                "candidate_files": ["a.py", "b.py", "c.py"],
+                "symbols_or_markers": ["old_marker_v1"],
+                "hard_limits": [
+                    {"name": "platform_cap", "value": "500", "kind": "external_limit", "source": ""},
+                    {"name": "body_budget", "value": "4200", "kind": "project_budget"},
+                ],
+            }
+            p_probe_bad = _run_py(
+                SPEC_HUB_SCRIPT,
+                "preflight",
+                "--ref",
+                spec_id,
+                "--cwd",
+                str(ext_repo),
+                "--probe-json",
+                json.dumps(probe_bad),
+                "--require-cold-review",
+                "--cold-review-status",
+                "timeout",
+                env=env,
+            )
+            self.assertEqual(p_probe_bad.returncode, 2)
+            pb_data = json.loads(p_probe_bad.stdout)
+            pb_codes = {b["code"] for b in pb_data["blockers"]}
+            self.assertIn("UNVERIFIED_EXTERNAL_LIMIT", pb_codes)
+            self.assertIn("COLD_REVIEW_INCOMPLETE", pb_codes)
+            self.assertTrue(pb_data["needs_cold_review"])
+            self.assertIn("consumer.py", pb_data["downstream_scan"]["unlisted_downstream_files"])
+
+            # 4. Fix probe source & pass cold review -> finalize -> review -> retro keeps valid -> edit invalidates review
+            probe_bad["hard_limits"][0]["source"] = "docs verified across all sibling variants"
+            probe_bad["hard_limits"][0]["variants_checked"] = True
+            p_probe_ok = _run_py(
+                SPEC_HUB_SCRIPT,
+                "preflight",
+                "--ref",
+                spec_id,
+                "--cwd",
+                str(ext_repo),
+                "--probe-json",
+                json.dumps(probe_bad),
+                "--require-cold-review",
+                "--cold-review-status",
+                "pass",
+                env=env,
+            )
+            self.assertEqual(p_probe_ok.returncode, 0, p_probe_ok.stdout + p_probe_ok.stderr)
+
+            p_ready = _run_py(SPEC_HUB_SCRIPT, "record", "--ref", spec_id, "--stage", "grill", "--status", "ready", env=env)
+            self.assertEqual(p_ready.returncode, 0, p_ready.stdout + p_ready.stderr)
+            p_rev = _run_py(SPEC_HUB_SCRIPT, "record", "--ref", spec_id, "--stage", "run", "--reviewed-sha", "cafebabe", env=env)
+            self.assertEqual(p_rev.returncode, 0, p_rev.stdout + p_rev.stderr)
+
+            # Appending retro log must NOT invalidate review
+            p_retro = _run_py(SPEC_HUB_SCRIPT, "record", "--ref", spec_id, "--stage", "retro", "--note", "clean", env=env)
+            self.assertEqual(p_retro.returncode, 0, p_retro.stdout + p_retro.stderr)
+            info_after_retro = json.loads(_run_py(SPEC_HUB_SCRIPT, "resolve", "--ref", spec_id, env=env).stdout)
+            self.assertFalse(info_after_retro["review_stale"])
+            self.assertEqual(info_after_retro["reviewed_sha"], "cafebabe")
+
+            # Editing execution contract DOES invalidate review
+            cur = spec_path.read_text(encoding="utf-8")
+            spec_path.write_text(cur.replace("全量单测通过", "全量单测与压测通过"), encoding="utf-8")
+            info_stale = json.loads(_run_py(SPEC_HUB_SCRIPT, "resolve", "--ref", spec_id, env=env).stdout)
+            self.assertTrue(info_stale["review_stale"])
+            self.assertEqual(info_stale["reviewed_sha"], "")
+            self.assertEqual(info_stale["stale_reviewed_sha"], "cafebabe")
+
+            # 5. Non-run stage (--stage fix --reviewed-sha) and bare --status reviewed MUST NOT bypass v2 finalization guard
+            p_draft2 = _run_py(SPEC_HUB_SCRIPT, "init", "--cwd", str(ext_repo), "--slug", "fix-guard", env=env)
+            d2_id = json.loads(p_draft2.stdout)["spec_id"]
+            p_fix_bypass = _run_py(
+                SPEC_HUB_SCRIPT,
+                "record",
+                "--ref",
+                d2_id,
+                "--stage",
+                "fix",
+                "--reviewed-sha",
+                "abcdef12",
+                "--status",
+                "reviewed",
+                env=env,
+            )
+            self.assertEqual(p_fix_bypass.returncode, 2)
+            self.assertEqual(json.loads(p_fix_bypass.stdout).get("code"), "UNFINALIZED_SPEC")
+
+            p_status_bypass = _run_py(
+                SPEC_HUB_SCRIPT, "record", "--ref", d2_id, "--stage", "run", "--status", "reviewed", env=env
+            )
+            self.assertEqual(p_status_bypass.returncode, 2)
+            self.assertEqual(json.loads(p_status_bypass.stdout).get("code"), "UNFINALIZED_SPEC")
+
+            # 6. Invalid --probe-json returns structured exit 2 with fix (no traceback)
+            p_bad_json = _run_py(
+                SPEC_HUB_SCRIPT, "preflight", "--ref", d2_id, "--probe-json", "{bad json", env=env
+            )
+            self.assertEqual(p_bad_json.returncode, 2)
+            bad_j = json.loads(p_bad_json.stdout)
+            self.assertEqual(bad_j.get("code"), "INVALID_PROBE_JSON")
+            self.assertTrue(bad_j.get("fix"))
 
 
 if __name__ == "__main__":

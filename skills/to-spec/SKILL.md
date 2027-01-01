@@ -12,11 +12,12 @@ description: "Synthesizes settled session plans (/agy-dev:grilling, /plan, or pr
 1. **零追问收敛输入**：从当前会话直接提取目标、受众、任务边界、用户确认的豁免项与预期产出，全程对目标项目或用户工作目录保持零写入；确有阻断级缺口仅在末尾单列 `待确认项`。
 2. **按任务本质判定领域透镜**：依据用户实际目标判断任务类型（严禁以 `.git` 目录存在与否作为判断依据）。
    - **学习、调研与通用办公任务**（报告、方案、笔记、综述、整理等）：直接留在本通用核心执行，落盘到 `<appData>/brain/<conversation-id>/spec.md`（保持轻盈隔离，严禁混入研发集中目录），仅浓缩目标与受众、输入资料清单、约定产出结构与落盘路径、用户豁免项、独立审校标准与待确认项。
-   - **软件研发任务**（修改代码、架构、接口、配置、测试或仓内工程规范）：先读 `references/engineering-probe.md`，再执行仓库规范探测、路径与受影响测试核验，并经 `scripts/spec_cli.py init` 落盘到持久化研发集中目录（默认 `~/.agy-specs/<project>/<YYYY-MM-DD>-<slug>/spec.md`，支持 `AGY_SPEC_ROOT` 与 `--link <old-id>`）。
+   - **软件研发任务**（改代码、架构、接口、配置或测试）：先读 `references/engineering-probe.md` 核验规范与路径，经 `scripts/spec_cli.py init` 落盘集中 Spec 目录（默认 `~/.agy-specs/<project>/<YYYY-MM-DD>-<slug>/spec.md`，初始必为草稿）。
    - **混合任务**（同时涉及代码改动与正式文档产出）：在契约第 1 节显式拆分两条子目标与各自的交付路径，便于下游分别调度。
 3. **核验输入与产出路径**：写入第 4 节前只读确认用户提及的输入资料路径确实存在，避免凭记忆猜测文件名；同会话已有上游 `grilling` 或只读侦察已核验的事实直接复用，仅对新增路径做增量核验。计划新产出的文件显式标注 `[新建]`，并标明最终交付绝对路径。
 4. **按场景落盘与头部血缘标记**：
-   - **软件研发任务**：先调用 `PYTHONDONTWRITEBYTECODE=1 python3 <to-spec-dir>/scripts/spec_cli.py init --cwd . --template to-spec --status ready --slug <英文slug> [--source-sessions <上游uuid列表>] [--link <old-id> --rel <rel>]` 生成持久化 Spec 模板，再在模板中**原地填充六节契约正文**（完整保留两行头部注释、`# 标题` 与顶部 `> [!DONE]` 状态条，以及 `---` 以下的 `## Dev Loop 交接记录` 与 `--link` 生成的 `### 关联 Spec`），随后调用 `scripts/spec_cli.py record --ref <spec_id> --stage grill --status ready --note "..."` 记录规划摘要。
+   - **软件研发任务**：先运行 `PYTHONDONTWRITEBYTECODE=1 python3 <to-spec-dir>/scripts/spec_cli.py init --cwd . --template to-spec --status draft --slug <slug>`（按需附 `--source-sessions` 与 `--link`）生成草稿模板。
+   - 原地填完六节契约正文（保留头部注释、`# 标题`、状态条与底部交接区），随后运行 `scripts/spec_cli.py preflight --ref <spec_id> --cwd .` 通过共用预检，再调 `record --ref <spec_id> --stage grill --status ready --note "..."` 定稿锁指纹。
    - **学习办公任务**：写入 `<appData>/brain/<conversation-id>/spec.md`（同会话已有其他主题时写 `<slug>-spec.md`），第 1 行必写 `<!-- agy-source-sessions: <uuid1>[,<uuid2>...] -->`（合并上游 UUID 去重保序）。
    - 正文中将已锁定约束与用户豁免项显式分离：锁定条款具备阻断效力，未锁定的纯主观偏好归为非阻塞建议。
 

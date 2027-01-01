@@ -976,11 +976,40 @@ class DigestTranscriptTests(unittest.TestCase):
             new_id = json.loads(p_new.stdout)["spec_id"]
             new_path = json.loads(p_new.stdout)["path"]
 
-            # Add detail page & finalize from detail_sess
-            _run_py(spec_hub_script, "detail", "--main", new_id, "--topic", "schema", env=_env_for(grill_sess))
-            _run_py(spec_hub_script, "detail-done", "--ref", f"{new_id}/details/schema", "--note", "schema locked", env=_env_for(detail_sess))
+            # Add detail page, fill substantive body, finalize detail & main spec
+            p_det_init = _run_py(spec_hub_script, "detail", "--main", new_id, "--topic", "schema", env=_env_for(grill_sess))
+            det_path = Path(json.loads(p_det_init.stdout)["path"])
+            d_lines = det_path.read_text(encoding="utf-8").splitlines()
+            det_path.write_text(
+                "\n".join(d_lines[:4])
+                + f"\n## 承接主 Spec 边界\n- 主 Spec: {new_id} ([spec.md](../spec.md))\n"
+                + "## 细化场景与行为\n- 锁定字段结构\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                _run_py(spec_hub_script, "detail-done", "--ref", f"{new_id}/details/schema", "--note", "schema locked", env=_env_for(detail_sess)).returncode,
+                0,
+            )
+            n_path = Path(new_path)
+            n_text = n_path.read_text(encoding="utf-8")
+            n_lines = n_text.splitlines()
+            n_footer = n_text.split("\n\n---\n## Dev Loop", 1)[1]
+            n_path.write_text(
+                "\n".join(n_lines[:4])
+                + "\n## 背景与痛点\n- 新一代结构升级\n## 期望行为与场景\n- 兼容迁移\n"
+                + "\n---\n## Agent 执行契约\n- [ ] 单测通过\n\n---\n## Dev Loop"
+                + n_footer,
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                _run_py(spec_hub_script, "record", "--ref", new_id, "--stage", "grill", "--status", "ready", env=_env_for(grill_sess)).returncode,
+                0,
+            )
             # Record run1 -> retro1 -> rework
-            _run_py(spec_hub_script, "record", "--ref", new_id, "--stage", "run", "--reviewed-sha", "12345678", env=_env_for(run1_sess))
+            self.assertEqual(
+                _run_py(spec_hub_script, "record", "--ref", new_id, "--stage", "run", "--reviewed-sha", "12345678", env=_env_for(run1_sess)).returncode,
+                0,
+            )
             p_r1 = _run_py(
                 DIGEST_SCRIPT, "--record-retro", "--spec", new_id, "--note", "first retro", "--cwd", str(work_dir), env=_env_for(retro1_sess)
             )
@@ -1083,6 +1112,167 @@ class DigestTranscriptTests(unittest.TestCase):
                 continue
             text = path.read_text(encoding="utf-8", errors="replace")
             self.assertNotIn(legacy_name, text, f"stale reference in {path}")
+
+
+    def test_v110_fidelity_full_hydration_spec_diff_detail_recognition_and_command_folding(self) -> None:
+        main_id = "abababab-1111-4111-8111-111111111111"
+        reviewer_a = "cdcdcdcd-2222-4222-8222-222222222222"
+        reviewer_b = "efefefef-3333-4333-8333-333333333333"
+        missing_full_id = "98989898-4444-4444-8444-444444444444"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            brain = root / "brain"
+            out_dir = root / "out"
+            spec_dir = root / ".agy-specs" / "demo" / "2027-01-01-sample"
+            (spec_dir / "details").mkdir(parents=True)
+            spec_file = spec_dir / "spec.md"
+            detail_file = spec_dir / "details" / "auth-flow.md"
+            spec_file.write_text("# Sample\n", encoding="utf-8")
+            detail_file.write_text("# Auth Detail\n", encoding="utf-8")
+
+            long_report_a = (
+                "Opening summary of code review.\n"
+                + ("filler context line explaining background details.\n" * 40)
+                + "- P1-1: critical null guard missing in auth.py:42\n"
+                + ("more verbose explanation padding the middle.\n" * 40)
+                + "- **裁决**：REJECT\n"
+            )
+            long_report_b = (
+                "Second reviewer message on same step.\n"
+                + ("padding text.\n" * 20)
+                + "- **裁决**：PASS\n"
+            )
+
+            # Truncated transcript.jsonl + sibling transcript_full.jsonl for lazy hydration
+            _write_transcript(brain, main_id, [
+                {
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "content": "Running command and reading detail page three times.",
+                    "tool_calls": [
+                        {
+                            "name": "run_command",
+                            "args": {
+                                "CommandLine": json.dumps(
+                                    "PYTHONDONTWRITEBYTECODE=1 python3 "
+                                    "/root/.agy-profiles/2/.gemini/config/plugins/agy-dev/skills/swarm-run/scripts/resolve_spec.py "
+                                    "--ref 463c109e --token=supersecret123 API_KEY=mysecretkey999"
+                                )
+                            },
+                        },
+                        {"name": "read_file", "args": {"Path": json.dumps(str(detail_file))}},
+                    ],
+                },
+                {
+                    "step_index": 2,
+                    "type": "GENERIC",
+                    "content": "Showing lines 1-3 of 3\n# Auth Detail\n- mode: v1\n- timeout: 10s",
+                },
+                {
+                    "step_index": 3,
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [{"name": "read_file", "args": {"Path": json.dumps(str(detail_file))}}],
+                },
+                {
+                    "step_index": 4,
+                    "type": "GENERIC",
+                    "content": "Showing lines 1-3 of 3\n# Auth Detail\n- mode: v2\n- timeout: 10s",
+                },
+                {
+                    "step_index": 5,
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [{"name": "read_file", "args": {"Path": json.dumps(str(detail_file))}}],
+                },
+                {
+                    "step_index": 6,
+                    "type": "GENERIC",
+                    "content": "Showing lines 1-3 of 3\n# Auth Detail\n- mode: v2\n- timeout: 10s",
+                },
+                {
+                    "step_index": 7,
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [{"name": "read_file", "args": {"Path": json.dumps(str(detail_file)), "StartLine": "1", "EndLine": "2"}}],
+                },
+                {
+                    "step_index": 8,
+                    "type": "GENERIC",
+                    "content": "Partial read (lines 1-2 of 3)\n# Auth Detail\n- mode: v2",
+                },
+                # Same step with TWO truncated send_message calls (verify no cross-talk!)
+                {
+                    "step_index": 9,
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {"name": "send_message", "args": {"Recipient": json.dumps(reviewer_a), "Message": '"Opening summary...[truncated'}},
+                        {"name": "send_message", "args": {"Recipient": json.dumps(reviewer_b), "Message": '"Second reviewer...[truncated'}},
+                    ],
+                },
+                # Truncated AGENT_MSG hydrated from transcript_full.jsonl
+                {
+                    "step_index": 10,
+                    "type": "SYSTEM_MESSAGE",
+                    "content": f"<SYSTEM_MESSAGE>\n[Message] sender={reviewer_a} content=Opening summary...[truncated]\n</SYSTEM_MESSAGE>",
+                },
+            ])
+            # Write full sibling transcript_full.jsonl
+            full_log = brain / main_id / ".system_generated" / "logs" / "transcript_full.jsonl"
+            full_entries = [
+                {
+                    "step_index": 9,
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {"name": "send_message", "args": {"Recipient": json.dumps(reviewer_a), "Message": json.dumps(long_report_a)}},
+                        {"name": "send_message", "args": {"Recipient": json.dumps(reviewer_b), "Message": json.dumps(long_report_b)}},
+                    ],
+                },
+                {
+                    "step_index": 10,
+                    "type": "SYSTEM_MESSAGE",
+                    "content": f"<SYSTEM_MESSAGE>\n[Message] sender={reviewer_a} content={long_report_a}\n</SYSTEM_MESSAGE>",
+                },
+            ]
+            full_log.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in full_entries) + "\n", encoding="utf-8")
+
+            proc = _run_py(
+                DIGEST_SCRIPT, "--conversation-id", main_id, "--brain-root", str(brain), "--output-dir", str(out_dir)
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            main_md = Path(json.loads(proc.stdout)["files"][0]["path"]).read_text(encoding="utf-8")
+
+            # 1. Command path folded, --ref retained, sensitive values redacted
+            self.assertIn(".../scripts/resolve_spec.py", main_md)
+            self.assertIn("--ref 463c109e", main_md)
+            self.assertIn("--token=<REDACTED>", main_md)
+            self.assertIn("API_KEY=<REDACTED>", main_md)
+            self.assertNotIn("supersecret123", main_md)
+            self.assertNotIn("mysecretkey999", main_md)
+
+            # 2. Detail file recognized -> line diff on edit (objective "content changed"), [unchanged] on 3rd read, partial read notice
+            self.assertIn("content changed", main_md)
+            self.assertIn("-- mode: v1", main_md)
+            self.assertIn("+- mode: v2", main_md)
+            self.assertIn("[unchanged]", main_md)
+            self.assertIn("partial read (lines 1-2 of 3), cannot compare", main_md)
+
+            # 3. Hydrated long report preserves BOTH middle P1 finding and tail verdict, with zero cross-talk on same step
+            self.assertIn("P1-1: critical null guard missing in auth.py:42", main_md)
+            self.assertIn("裁决**：REJECT", main_md)
+            self.assertIn("裁决**：PASS", main_md)
+
+            # 4. Missing transcript_full.jsonl explicitly flagged when payload is truncated
+            _write_transcript(brain, missing_full_id, [
+                {
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [{"name": "finish", "args": {"result": '"Truncated verdict...[truncated'}}],
+                }
+            ])
+            p_miss = _run_py(
+                DIGEST_SCRIPT, "--conversation-id", missing_full_id, "--brain-root", str(brain), "--output-dir", str(out_dir)
+            )
+            self.assertEqual(p_miss.returncode, 0, p_miss.stdout + p_miss.stderr)
+            miss_md = Path(json.loads(p_miss.stdout)["files"][0]["path"]).read_text(encoding="utf-8")
+            self.assertIn("full_log_missing", miss_md)
 
 
 if __name__ == "__main__":

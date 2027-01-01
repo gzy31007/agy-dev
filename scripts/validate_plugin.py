@@ -34,6 +34,12 @@ AGENT_FORBIDDEN_TOOLS: dict[str, tuple[str, ...]] = {
 }
 EXPECTED_REPO_SKILLS = 9
 EXPECTED_REPO_AGENTS = 4
+AGENT_MAX_BODY_CHARS = 1100
+AGENT_MAX_LIST_ITEM_CHARS = 160
+SKILL_MAX_BODY_CHARS = 4200
+REF_MAX_BODY_CHARS = 4000
+SKILL_MAX_LIST_ITEM_CHARS = 200
+LIST_ITEM_START_RE = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+")
 FORBIDDEN_ROOT_PATHS = (
     "hooks.json",
     "AGENTS.md",
@@ -50,6 +56,121 @@ def _strip_frontmatter_lines(lines: list[str]) -> tuple[list[str], int]:
     if end_idx is None:
         return lines, 0
     return lines[end_idx + 1 :], end_idx + 1
+
+
+def _measure_prompt_budget(path: Path) -> tuple[int, list[tuple[int, int]]]:
+    """Return (body_chars_without_frontmatter, [(start_lineno, item_char_len), ...]).
+
+    Tables and fenced code blocks count toward total body_chars.
+    Non-table, non-code list items accumulate wrapped continuation lines without resetting.
+    """
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    body_lines, offset = _strip_frontmatter_lines(lines)
+    body_text = "\n".join(body_lines).strip()
+    body_chars = len(body_text)
+
+    items: list[tuple[int, int]] = []
+    in_code = False
+    cur_start: int | None = None
+    cur_parts: list[str] = []
+
+    def _flush() -> None:
+        nonlocal cur_start, cur_parts
+        if cur_start is not None and cur_parts:
+            items.append((cur_start, len(" ".join(cur_parts))))
+        cur_start = None
+        cur_parts = []
+
+    for idx, line in enumerate(body_lines, 1):
+        lineno = idx + offset
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            _flush()
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        if not stripped or stripped.startswith(("#", "|", ">")) or stripped == "---":
+            _flush()
+            continue
+        if LIST_ITEM_START_RE.match(line):
+            _flush()
+            cur_start = lineno
+            cur_parts = [stripped]
+            continue
+        if cur_start is not None:
+            cur_parts.append(stripped)
+    _flush()
+    return body_chars, items
+
+
+def _check_prompt_budget(
+    path: Path,
+    rel: str,
+    max_body_chars: int,
+    max_list_item_chars: int,
+) -> list[str]:
+    hits: list[str] = []
+    body_chars, items = _measure_prompt_budget(path)
+    if body_chars > max_body_chars:
+        hits.append(f"{rel}: body_budget_exceeded ({body_chars} > {max_body_chars} chars)")
+    for lineno, item_len in items:
+        if item_len > max_list_item_chars:
+            hits.append(f"{rel}:{lineno}: list_item_budget_exceeded ({item_len} > {max_list_item_chars} chars)")
+    return hits
+
+
+def compute_prompt_budgets(root: Path) -> dict[str, object]:
+    """Compute prompt character budgets and skill + reference combined load totals."""
+    agents: dict[str, int] = {}
+    skills: dict[str, int] = {}
+    references: dict[str, int] = {}
+    combined_loads: list[dict[str, object]] = []
+
+    agents_dir = root / "agents"
+    if agents_dir.is_dir():
+        for path in sorted(p for p in agents_dir.iterdir() if p.is_file() and p.suffix.lower() == ".md"):
+            rel = path.relative_to(root).as_posix()
+            agents[rel], _ = _measure_prompt_budget(path)
+
+    skills_dir = root / "skills"
+    if skills_dir.is_dir():
+        for sdir in sorted(p for p in skills_dir.iterdir() if p.is_dir()):
+            skill_md = sdir / "SKILL.md"
+            if not skill_md.is_file():
+                continue
+            s_rel = skill_md.relative_to(root).as_posix()
+            s_chars, _ = _measure_prompt_budget(skill_md)
+            skills[s_rel] = s_chars
+            refs_dir = sdir / "references"
+            if refs_dir.is_dir():
+                for ref_md in sorted(p for p in refs_dir.iterdir() if p.is_file() and p.suffix.lower() == ".md"):
+                    r_rel = ref_md.relative_to(root).as_posix()
+                    r_chars, _ = _measure_prompt_budget(ref_md)
+                    references[r_rel] = r_chars
+                    combined_loads.append(
+                        {
+                            "skill": s_rel,
+                            "reference": r_rel,
+                            "skill_chars": s_chars,
+                            "reference_chars": r_chars,
+                            "combined_chars": s_chars + r_chars,
+                        }
+                    )
+
+    return {
+        "limits": {
+            "agent_body_chars": AGENT_MAX_BODY_CHARS,
+            "agent_list_item_chars": AGENT_MAX_LIST_ITEM_CHARS,
+            "skill_body_chars": SKILL_MAX_BODY_CHARS,
+            "reference_body_chars": REF_MAX_BODY_CHARS,
+            "skill_list_item_chars": SKILL_MAX_LIST_ITEM_CHARS,
+        },
+        "agents": agents,
+        "skills": skills,
+        "references": references,
+        "combined_loads": combined_loads,
+    }
 
 
 def _check_paragraphs(lines: list[str], rel: str, offset: int = 0) -> list[str]:
@@ -301,10 +422,39 @@ def validate_repo(root: Path, skip_agy: bool = False) -> list[str]:
         lint_errs, lint_warns = lint_skill(sdir)
         errors.extend(f"{sdir.name}: [ERROR] {msg}" for msg in lint_errs)
         errors.extend(f"{sdir.name}: [WARN] {msg}" for msg in lint_warns)
+        skill_md = sdir / "SKILL.md"
+        if skill_md.is_file():
+            errors.extend(
+                _check_prompt_budget(
+                    skill_md,
+                    skill_md.relative_to(root).as_posix(),
+                    SKILL_MAX_BODY_CHARS,
+                    SKILL_MAX_LIST_ITEM_CHARS,
+                )
+            )
+        refs_dir = sdir / "references"
+        if refs_dir.is_dir():
+            for ref_md in sorted(p for p in refs_dir.iterdir() if p.is_file() and p.suffix.lower() == ".md"):
+                errors.extend(
+                    _check_prompt_budget(
+                        ref_md,
+                        ref_md.relative_to(root).as_posix(),
+                        REF_MAX_BODY_CHARS,
+                        SKILL_MAX_LIST_ITEM_CHARS,
+                    )
+                )
 
     for agent_file in agent_files:
         if agent_file.stem not in readme_text:
             errors.append(f"README.md missing agent entry '{agent_file.stem}'")
+        errors.extend(
+            _check_prompt_budget(
+                agent_file,
+                agent_file.relative_to(root).as_posix(),
+                AGENT_MAX_BODY_CHARS,
+                AGENT_MAX_LIST_ITEM_CHARS,
+            )
+        )
 
     for path in sorted(root.rglob("*")):
         rel_parts = path.relative_to(root).parts
@@ -349,15 +499,20 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Validate agy-dev plugin package.")
     ap.add_argument("--root", default=str(REPO_ROOT), help="Plugin repository root.")
     ap.add_argument("--skip-agy", action="store_true", help="Skip agy plugin validate CLI check.")
+    ap.add_argument("--report-budgets", action="store_true", help="Print JSON prompt budget and combined-load report.")
     args = ap.parse_args()
     root = Path(args.root).resolve()
     errors = validate_repo(root, skip_agy=args.skip_agy)
+    budgets = compute_prompt_budgets(root)
+    if args.report_budgets:
+        print(json.dumps(budgets, ensure_ascii=False, indent=2))
     for err in errors:
         print(f"[FAIL] {err}")
     if errors:
         print(f"FAILED: {len(errors)} issue(s).")
         return 1
-    print(f"PASSED: validated {root.name}")
+    max_combined = max((int(item["combined_chars"]) for item in budgets["combined_loads"]), default=0)
+    print(f"PASSED: validated {root.name} (max skill+lens load: {max_combined} chars)")
     return 0
 
 

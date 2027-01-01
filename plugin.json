@@ -4,5 +4,5 @@
   "description": "AGY-native dual-mode collaboration plugin for software engineering and daily knowledge/office workflows, combining 9 on-demand skills, 4 built-in least-privilege agents, dynamic run_workflow fan-out, and native /swarm parallel execution.",
   "repository": "https://github.com/gzy31007/agy-dev",
   "license": "MIT",
-  "version": "1.0.0"
+  "version": "1.1.0"
 }

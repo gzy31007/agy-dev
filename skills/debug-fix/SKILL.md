@@ -40,12 +40,14 @@ disable-model-invocation: true
 4. **获批后受控最小修复与独立复审**（阶段二）：
    - **智能分支基线**：有 Git 仓库且当前位于主干分支（如 `main`、`master`）时切出 `fix/<主题>` 分支；当前处于既有特性分支时留在原分支推进；无 Git 目录原地推进。
    - **定向先于全量与熔断**：先固化能稳定触发原故障的失败回归测试，实施最小根因改动后先单跑该失败定向用例直至转绿，确认全部定向用例转绿且无代码待改后再跑全量回归。严禁删弱断言、放宽容差、吞掉异常或跳过用例；连续修复 3 轮仍未过复现验证即强制熔断停手，汇报现场交人工裁决并提示按需运行 `/agy-dev:swarm-retro`。
-   - **锁定快照与独立复审**：有 Git 仓库时先本地提交并记录 `HEAD` SHA（无 Git 目录记录目标文件校验指纹）。派 1 名干净只读的 `agy-code-reviewer`（省略 `Model` 继承主会话模型，用户显式指定时覆盖；仅纯文案或一两行极简修复豁免复审；若须浏览器交互验真则选用具备浏览器能力的只读子代理），传入目标范围、只读禁止改盘约束、项目 `VERIFICATION.md`（如有）及 `references/debug-playbook.md` 绝对路径。复审后核验 `git status --porcelain` 为空、`HEAD` 未变，并及时回收已完成的子代理与临时进程。
+   - **锁定快照与独立复审**：有 Git 仓先提交锁 `HEAD`（无 Git 用 `review_kit.py brief` 锁指纹）。派 1 名干净只读 `agy-code-reviewer`（省略 `Model` 继承主会话；纯拼写微调豁免），传入范围、只读约束、`VERIFICATION.md` 及 `references/debug-playbook.md`。
+   - 复审后核验 `git status --porcelain` 为空、`HEAD` 未变，并及时回收子代理与临时进程。
 
 5. **防改坏回归与收尾交接**：
    - 核对项目 `VERIFICATION.md` 快速机械门禁与高风险不变量（如有），Python 命令附带 `PYTHONDONTWRITEBYTECODE=1` 并确保工作树洁净。
    - 若入口传入了既有 `Spec: <ref>` 且修复已通过复审，由主会话运行 `scripts/spec_cli.py record --ref <id> --stage fix --branch <分支> --reviewed-sha <8位SHA> --note "<根因与修复摘要>"` 回签底部交接区（严禁改写人类正文）。
-   - 向用户汇报根因结论、同源排查结果、改动文件、复现前后证据与分支状态，提示可由 `/agy-dev:swarm-ship` 合入或发版；若暴露验收盲区，收尾顺口提示按需运行 `/agy-dev:create-verification` 补全剧本（严禁越权自动修改 `VERIFICATION.md`）；若过程经历返工或熔断，带 Spec 提示运行 `/agy-dev:swarm-retro Spec: <8位id>`，无 Spec 时末尾仅单行输出 `Retro: <8位短码>` 并提示运行 `/agy-dev:swarm-retro`。
+   - 向用户汇报根因、同源排查、改动文件、复现证据与分支状态，提示由 `/agy-dev:swarm-ship` 交付；若暴露验收盲区顺口提示 `/agy-dev:create-verification`（严禁越权改 `VERIFICATION.md`）。
+   - 若过程经历返工或熔断，带 Spec 提示 `/agy-dev:swarm-retro Spec: <8位id>`，无 Spec 末尾单行输出 `Retro: <8位短码>`。
 
 ## On-Demand References & Scripts
 

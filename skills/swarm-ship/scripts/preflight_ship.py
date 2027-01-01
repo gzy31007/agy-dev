@@ -311,13 +311,53 @@ def preflight_ship(
             spec_reviewed = str(spec_info.get("reviewed_sha") or "").strip()
             if not effective_reviewed_sha and spec_reviewed:
                 effective_reviewed_sha = spec_reviewed
+            if spec_info.get("review_stale"):
+                blockers.append(
+                    {
+                        "code": "STALE_REVIEW_AFTER_SPEC_CHANGE",
+                        "message": (
+                            f"Spec body, execution contract, or detail page changed after review "
+                            f"'{spec_info.get('stale_reviewed_sha')}'; old review is historical only."
+                        ),
+                        "fix": "Re-verify the Spec changes via incremental review and record the new reviewed SHA before shipping.",
+                    }
+                )
+            elif str(spec_info.get("schema") or "") == spec_hub.CURRENT_SPEC_SCHEMA and str(spec_info.get("status") or "") == "draft":
+                blockers.append(
+                    {
+                        "code": "SPEC_NOT_READY",
+                        "message": f"Spec '{spec_info.get('spec_id')}' is still in 'draft' status and has not passed finalization preflight.",
+                        "fix": "Finalize the Spec via preflight and record --status ready before shipping.",
+                    }
+                )
+            elif str(spec_info.get("schema") or "") == spec_hub.CURRENT_SPEC_SCHEMA and bool(spec_info.get("spec_modified_since_ready")):
+                blockers.append(
+                    {
+                        "code": "SPEC_MODIFIED_AFTER_FINALIZE",
+                        "message": (
+                            f"Spec '{spec_info.get('spec_id')}' content fingerprint ({spec_info.get('fingerprint')}) "
+                            f"differs from finalized fingerprint ({spec_info.get('locked_fp')})."
+                        ),
+                        "fix": "Re-run finalization preflight, record --status ready, and re-verify before shipping.",
+                    }
+                )
             for w in spec_info.get("warnings", []):
                 warnings.append(str(w))
+            deferred_notes = list(spec_info.get("deferred_notes") or [])
+            if deferred_notes:
+                warnings.append(f"Spec carries {len(deferred_notes)} deferred exemption note(s): {'; '.join(deferred_notes)}")
             spec_summary = {
                 "spec_id": spec_info.get("spec_id", ""),
                 "path": spec_info.get("path", ""),
                 "status": spec_info.get("status", ""),
+                "schema": spec_info.get("schema", ""),
+                "fingerprint": spec_info.get("fingerprint", ""),
+                "locked_fp": spec_info.get("locked_fp", ""),
+                "spec_modified_since_ready": bool(spec_info.get("spec_modified_since_ready", False)),
                 "reviewed_sha": spec_reviewed,
+                "stale_reviewed_sha": spec_info.get("stale_reviewed_sha", ""),
+                "review_stale": bool(spec_info.get("review_stale", False)),
+                "deferred_notes": deferred_notes,
                 "unresolved_questions": int(spec_info.get("unresolved_questions") or 0),
                 "unresolved_todos": int(spec_info.get("unresolved_todos") or 0),
                 "draft_details": [str(d.get("topic") or "") for d in spec_info.get("draft_details", [])],

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import os
 import re
@@ -24,6 +25,22 @@ READ_SOURCE_SESSIONS_RE = re.compile(
     re.I,
 )
 READ_LINES_START_ONE_RE = re.compile(r"^(?:Showing lines 1-\d+ of \d+|Partial read \(lines 1-\d+ of \d+\))")
+READ_RANGE_RE = re.compile(r"^(Showing lines|Partial read \(lines)\s+(\d+)-(\d+)\s+of\s+(\d+)\)?")
+DETAIL_MD_PATH_RE = re.compile(r"(?:^|/)details/[^/]+\.md$", re.I)
+LONG_ABS_PATH_RE = re.compile(r"(?:/[A-Za-z0-9._-]+){4,}")
+SENSITIVE_FLAG_VAL_RE = re.compile(
+    r"(--?(?:token|password|passwd|secret|api[-_]?key|auth(?:orization)?|cookie|private[-_]?key))(\s*=\s*|\s+)(\"[^\"]*\"|'[^']*'|\S+)",
+    re.I,
+)
+SENSITIVE_ENV_RE = re.compile(
+    r"\b([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|AUTH_KEY|PRIVATE_KEY)[A-Z0-9_]*)=(\"[^\"]*\"|'[^']*'|\S+)"
+)
+BEARER_OR_TOKEN_RE = re.compile(r"\b(?:Bearer\s+[A-Za-z0-9._\-+/=]{8,}|(?:ghp|gho|github_pat)_[A-Za-z0-9_]+|sk-[A-Za-z0-9]{16,})")
+REPORT_SIGNAL_RE = re.compile(
+    r"(?:裁决|verdict|\bPASS\b|\bREJECT\b|\bBLOCKED\b|\bP[012]\b|阻断|缺陷|严重|高危|修复|结论|问题\s*\d+|建议项|^\s*#{2,4}\s+|^\s*-\s+\*\*)",
+    re.I,
+)
+TRUNCATION_MARKER_RE = re.compile(r"(?:\.\.\.\[truncated|output was truncated|truncated due to)", re.I)
 SENDER_RE = re.compile(
     r"\[Message\][^\n]*?\bsender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?![0-9a-f-/])",
     re.I,
@@ -193,12 +210,14 @@ def _extract_source_sessions_from_file(path: Path) -> set[str]:
 
 
 def _is_spec_or_checkpoint_path(raw_path: str) -> bool:
-    """Return True only when the path basename is spec.md, <slug>-spec.md, or checkpoint.md."""
+    """Return True for spec.md, <slug>-spec.md, checkpoint.md, or details/<topic>.md."""
     clean = raw_path.strip().replace("\\", "/")
     if not clean:
         return False
     basename = clean.rsplit("/", 1)[-1]
-    return bool(SPEC_OR_CHECKPOINT_NAME_RE.match(basename))
+    if SPEC_OR_CHECKPOINT_NAME_RE.match(basename):
+        return True
+    return bool(DETAIL_MD_PATH_RE.search(clean))
 
 
 def _sanitize_text(text: str) -> str:
@@ -247,6 +266,157 @@ def _truncate_head_tail(text: str, limit: int) -> str:
     tail_len = max(20, limit - head_len - 32)
     omitted = len(clean) - head_len - tail_len
     return f"{clean[:head_len].rstrip()}\n...[truncated {omitted} chars]...\n{clean[-tail_len:].lstrip()}"
+
+
+def _summarize_long_report(text: str, limit: int) -> str:
+    """Preserve head, key middle verdict/finding lines, and tail verdict for long review/agent reports."""
+    clean = text.strip()
+    if len(clean) <= limit:
+        return clean
+    if limit < 240:
+        return _truncate_head_tail(clean, limit)
+
+    head_budget = int(limit * 0.32)
+    tail_budget = int(limit * 0.32)
+    mid_budget = max(120, limit - head_budget - tail_budget - 80)
+
+    head_part = clean[:head_budget].rstrip()
+    tail_part = clean[-tail_budget:].lstrip()
+    middle = clean[head_budget : len(clean) - tail_budget]
+
+    key_lines: list[str] = []
+    seen_lines: set[str] = set()
+    used = 0
+    for ln in middle.splitlines():
+        s = ln.strip()
+        if not s or s in seen_lines:
+            continue
+        if REPORT_SIGNAL_RE.search(s):
+            clipped = s[:220]
+            if used + len(clipped) + 1 > mid_budget:
+                break
+            seen_lines.add(s)
+            key_lines.append(clipped)
+            used += len(clipped) + 1
+
+    if key_lines:
+        mid_block = "\n".join(key_lines)
+        return f"{head_part}\n...[key middle findings preserved]...\n{mid_block}\n...[tail verdict preserved]...\n{tail_part}"
+    return _truncate_head_tail(clean, limit)
+
+
+def _compact_command(cmd: str, max_len: int = 160) -> str:
+    """Fold long script/plugin paths to tail segments and redact sensitive values while keeping flags/args."""
+    one_line = " ".join(cmd.split())
+    if not one_line:
+        return ""
+
+    def _fold_path(m: re.Match[str]) -> str:
+        raw = m.group(0)
+        parts = [p for p in raw.split("/") if p]
+        if len(parts) <= 3:
+            return raw
+        return ".../" + "/".join(parts[-2:])
+
+    folded = LONG_ABS_PATH_RE.sub(_fold_path, one_line)
+    folded = SENSITIVE_FLAG_VAL_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}<REDACTED>", folded)
+    folded = SENSITIVE_ENV_RE.sub(lambda m: f"{m.group(1)}=<REDACTED>", folded)
+    folded = BEARER_OR_TOKEN_RE.sub("<REDACTED>", folded)
+    if len(folded) <= max_len:
+        return folded
+    head = int(max_len * 0.55)
+    tail = max(20, max_len - head - 5)
+    return f"{folded[:head].rstrip()} ... {folded[-tail:].lstrip()}"
+
+
+def _needs_full_hydration(text: str) -> bool:
+    if not text:
+        return False
+    if TRUNCATION_MARKER_RE.search(text):
+        return True
+    s = text.strip()
+    # Unclosed JSON string arg indicates truncation in transcript.jsonl
+    if s.startswith('"') and (len(s) < 2 or not s.endswith('"')):
+        return True
+    return False
+
+
+def _load_full_transcript_index(full_path: Path) -> dict[int, list[dict]]:
+    """Lazy-load transcript_full.jsonl indexed by step_index (preserving order for multi-entry steps)."""
+    index: dict[int, list[dict]] = {}
+    if not full_path.is_file():
+        return index
+    for raw in full_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not raw.strip():
+            continue
+        try:
+            obj = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        step = obj.get("step_index")
+        if isinstance(step, int):
+            index.setdefault(step, []).append(obj)
+    return index
+
+
+class _FullLogHydrator:
+    """Lazy per-step hydrator reading sibling transcript_full.jsonl only when truncated payloads occur."""
+
+    def __init__(self, transcript_path: Path) -> None:
+        self.full_path = transcript_path.parent / "transcript_full.jsonl"
+        self._loaded = False
+        self._index: dict[int, list[dict]] = {}
+
+    @property
+    def available(self) -> bool:
+        return self.full_path.is_file()
+
+    def _ensure_loaded(self) -> None:
+        if not self._loaded:
+            self._index = _load_full_transcript_index(self.full_path)
+            self._loaded = True
+
+    def get_tool_call_arg(self, step: int | None, tool_name: str, call_pos: int, key: str) -> tuple[str | None, bool]:
+        """Return (hydrated_text_or_None, full_log_missing)."""
+        if step is None:
+            return None, not self.available
+        if not self.available:
+            return None, True
+        self._ensure_loaded()
+        candidates = self._index.get(step, [])
+        for entry in candidates:
+            if entry.get("type") != "PLANNER_RESPONSE":
+                continue
+            tcs = entry.get("tool_calls")
+            if not isinstance(tcs, list):
+                continue
+            matching = [tc for tc in tcs if isinstance(tc, dict) and str(tc.get("name") or "") == tool_name]
+            if 0 <= call_pos < len(matching):
+                args = matching[call_pos].get("args")
+                if isinstance(args, dict):
+                    raw_val = args.get(key) or args.get(key.lower())
+                    if raw_val is not None:
+                        if isinstance(raw_val, str):
+                            return _decode_tool_text(raw_val), False
+                        return _sanitize_text(json.dumps(raw_val, ensure_ascii=False)), False
+        return None, False
+
+    def get_agent_message(self, step: int | None, occurrence: int = 0) -> tuple[str | None, bool]:
+        """Return (hydrated_message_body_or_None, full_log_missing) for SYSTEM_MESSAGE AGENT_MSG."""
+        if step is None:
+            return None, not self.available
+        if not self.available:
+            return None, True
+        self._ensure_loaded()
+        candidates = [e for e in self._index.get(step, []) if e.get("type") == "SYSTEM_MESSAGE"]
+        if 0 <= occurrence < len(candidates):
+            content = _sanitize_text(str(candidates[occurrence].get("content") or ""))
+            m = AGENT_MESSAGE_RE.search(content)
+            if m:
+                return m.group(1).replace("</SYSTEM_MESSAGE>", "").strip(), False
+        return None, False
 
 
 def _is_uuid(val: object) -> bool:
@@ -407,19 +577,27 @@ def _extract_arg_items(
     return joined[:max_chars]
 
 
-def _summarize_tool_calls(tool_calls: list) -> tuple[list[str], list[str]]:
+def _summarize_tool_calls(
+    tool_calls: list,
+    *,
+    step: int | None = None,
+    hydrator: _FullLogHydrator | None = None,
+) -> tuple[list[str], list[str]]:
     """Return (tool_tags, agent_messages) without bulky tool arguments."""
     tags: list[str] = []
     messages: list[str] = []
+    per_tool_count: dict[str, int] = {}
     for tc in tool_calls:
         if not isinstance(tc, dict):
             continue
         name = str(tc.get("name") or "unknown")
+        call_pos = per_tool_count.get(name, 0)
+        per_tool_count[name] = call_pos + 1
         args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
         if name == "run_command":
             cmd = _decode_tool_text(args.get("CommandLine") or args.get("command") or "")
-            cmd_one_line = " ".join(cmd.split())
-            tags.append(f"{name}({cmd_one_line[:120]})" if cmd_one_line else name)
+            compact_cmd = _compact_command(cmd)
+            tags.append(f"{name}({compact_cmd})" if compact_cmd else name)
         elif name == "read_file":
             path = _decode_tool_text(args.get("Path") or args.get("path") or "")
             start = _decode_tool_text(args.get("StartLine") or args.get("start_line") or "").strip()
@@ -474,7 +652,16 @@ def _summarize_tool_calls(tool_calls: list) -> tuple[list[str], list[str]]:
             tags.append(f"{name}({detail})" if detail else name)
         elif name == "finish":
             raw_res = args.get("result")
-            if raw_res is None:
+            missing_notice = ""
+            if isinstance(raw_res, str) and _needs_full_hydration(raw_res) and hydrator is not None:
+                hydrated, missing_full = hydrator.get_tool_call_arg(step, "finish", call_pos, "result")
+                if hydrated is not None:
+                    res_text = hydrated
+                else:
+                    res_text = _decode_tool_text(raw_res)
+                    if missing_full:
+                        missing_notice = "\n[full_log_missing: transcript_full.jsonl unavailable; payload may be truncated]"
+            elif raw_res is None:
                 res_text = _sanitize_text(json.dumps(args, ensure_ascii=False)) if args else ""
             elif isinstance(raw_res, str):
                 res_text = _decode_tool_text(raw_res)
@@ -482,22 +669,39 @@ def _summarize_tool_calls(tool_calls: list) -> tuple[list[str], list[str]]:
                 res_text = _sanitize_text(json.dumps(raw_res, ensure_ascii=False))
             tags.append(name)
             if res_text.strip():
-                messages.append(f"[finish]\n{_truncate_head_tail(res_text, MAX_AGENT_MSG_CHARS)}")
+                messages.append(f"[finish]\n{_summarize_long_report(res_text, MAX_AGENT_MSG_CHARS)}{missing_notice}")
         elif name in SEND_MSG_TOOLS:
             recip = _decode_tool_text(args.get("Recipient") or args.get("recipient") or "")
-            msg = _decode_tool_text(args.get("Message") or args.get("message") or "")
+            raw_msg = args.get("Message") or args.get("message") or ""
+            missing_notice = ""
+            if isinstance(raw_msg, str) and _needs_full_hydration(raw_msg) and hydrator is not None:
+                hydrated, missing_full = hydrator.get_tool_call_arg(step, name, call_pos, "Message")
+                if hydrated is not None:
+                    msg = hydrated
+                else:
+                    msg = _decode_tool_text(raw_msg)
+                    if missing_full:
+                        missing_notice = "\n[full_log_missing: transcript_full.jsonl unavailable; payload may be truncated]"
+            else:
+                msg = _decode_tool_text(raw_msg)
             short_recip = recip[:8] if recip else ""
             tags.append(f"{name}->{short_recip}" if short_recip else name)
             if msg.strip():
-                messages.append(f"[{name} -> {recip or 'unknown'}]\n{_truncate_head_tail(msg, MAX_AGENT_MSG_CHARS)}")
+                messages.append(f"[{name} -> {recip or 'unknown'}]\n{_summarize_long_report(msg, MAX_AGENT_MSG_CHARS)}{missing_notice}")
         else:
             tags.append(name)
     return tags, messages
 
 
-def _format_entry(obj: dict) -> str | None:
+def _format_entry(
+    obj: dict,
+    *,
+    hydrator: _FullLogHydrator | None = None,
+    sys_msg_occ: int = 0,
+) -> str | None:
     """Convert one transcript JSONL entry into a compact structural Markdown block."""
     step = obj.get("step_index")
+    step_int = step if isinstance(step, int) else None
     step_label = f"Step {step}" if step is not None else "Step ?"
     entry_type = str(obj.get("type") or "UNKNOWN")
     content = _sanitize_text(str(obj.get("content") or ""))
@@ -512,7 +716,14 @@ def _format_entry(obj: dict) -> str | None:
             m_sender = SENDER_RE.search(content)
             sender = f" from={m_sender.group(1)[:8]}" if m_sender else ""
             body = m_msg.group(1).replace("</SYSTEM_MESSAGE>", "").strip()
-            return f"## {step_label} [AGENT_MSG{sender}]\n{_truncate_head_tail(body, MAX_AGENT_MSG_CHARS)}"
+            missing_notice = ""
+            if _needs_full_hydration(body) and hydrator is not None:
+                hydrated, missing_full = hydrator.get_agent_message(step_int, sys_msg_occ)
+                if hydrated is not None:
+                    body = hydrated
+                elif missing_full:
+                    missing_notice = "\n[full_log_missing: transcript_full.jsonl unavailable; message may be truncated]"
+            return f"## {step_label} [AGENT_MSG{sender}]\n{_summarize_long_report(body, MAX_AGENT_MSG_CHARS)}{missing_notice}"
         cleaned = SYS_BOILERPLATE_RE.sub("", content)
         cleaned = cleaned.replace("<SYSTEM_MESSAGE>", "").replace("</SYSTEM_MESSAGE>", "").strip()
         if not cleaned:
@@ -522,7 +733,7 @@ def _format_entry(obj: dict) -> str | None:
     if entry_type == "PLANNER_RESPONSE":
         visible = _truncate_head_tail(content, MAX_PLANNER_CHARS) if content.strip() else ""
         tool_calls = obj.get("tool_calls") if isinstance(obj.get("tool_calls"), list) else []
-        tags, sent_msgs = _summarize_tool_calls(tool_calls)
+        tags, sent_msgs = _summarize_tool_calls(tool_calls, step=step_int, hydrator=hydrator)
         parts: list[str] = []
         if visible:
             parts.append(visible)
@@ -582,14 +793,20 @@ def _format_entry(obj: dict) -> str | None:
 
 
 def _is_allowed_spec_read(raw_path: str, allowed_spec_path: Path | None) -> bool:
-    """In --spec mode, allow checkpoint.md, exact current spec.md, or its details/*.md, never peer Specs."""
+    """Allow checkpoint.md, current spec.md, or same-Spec details/<topic>.md; never cross-generation peer Specs."""
     if not _is_spec_or_checkpoint_path(raw_path):
         return False
-    if allowed_spec_path is None:
-        return True
     clean = raw_path.strip().replace("\\", "/")
     basename = clean.rsplit("/", 1)[-1].lower()
     if basename == "checkpoint.md":
+        return True
+    if allowed_spec_path is None:
+        if DETAIL_MD_PATH_RE.search(clean):
+            # In single-session mode, recognize details/<topic>.md only when under a spec directory or .agy-specs/brain
+            p = Path(raw_path).expanduser()
+            if (p.parent.parent / "spec.md").is_file() or ".agy-specs/" in clean or "/brain/" in clean:
+                return True
+            return False
         return True
     try:
         resolved = Path(raw_path).expanduser().resolve()
@@ -603,6 +820,32 @@ def _is_allowed_spec_read(raw_path: str, allowed_spec_path: Path | None) -> bool
         return False
 
 
+def _extract_read_body_lines(body: str) -> tuple[bool, int, int, int, list[str]] | None:
+    """Parse read_file output header -> (is_complete, start, end, total, content_lines)."""
+    lines = body.splitlines()
+    if not lines:
+        return None
+    m = READ_RANGE_RE.match(lines[0].strip())
+    if not m:
+        return None
+    kind, s_str, e_str, t_str = m.group(1), m.group(2), m.group(3), m.group(4)
+    start, end, total = int(s_str), int(e_str), int(t_str)
+    is_complete = kind.startswith("Showing") and start == 1 and end == total
+    content_lines = lines[1:]
+    return is_complete, start, end, total, content_lines
+
+
+def _render_spec_read_diff(path_str: str, prev_lines: list[str], cur_lines: list[str], step_label: str) -> str:
+    label = _compact_path(path_str)
+    if cur_lines == prev_lines:
+        return f"- {step_label} [SPEC_DIFF {label}]: [unchanged]"
+    diff_lines = list(
+        difflib.unified_diff(prev_lines, cur_lines, fromfile="prev", tofile="curr", n=1, lineterm="")
+    )
+    body = "\n".join(diff_lines[2:]) if len(diff_lines) > 2 else "\n".join(diff_lines)
+    return f"## {step_label} [SPEC_DIFF {label}] content changed\n{_truncate_head_tail(body, MAX_ERROR_CHARS)}"
+
+
 def digest_transcript(
     path: Path,
     conv_id: str,
@@ -614,7 +857,11 @@ def digest_transcript(
     blocks: list[str] = [f"# Session Digest ({role}: {conv_id})"]
     child_ids: set[str] = set()
     upstream_ids: set[str] = set()
+    hydrator = _FullLogHydrator(path)
     pending_spec_read = False
+    pending_spec_read_paths: list[str] = []
+    spec_snapshots: dict[str, list[str]] = {}
+    sys_msg_occ_by_step: dict[int, int] = {}
     steps = 0
     for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
         if not raw.strip():
@@ -629,9 +876,14 @@ def digest_transcript(
         child_ids.update(_extract_child_ids_from_entry(obj))
 
         entry_type = str(obj.get("type") or "")
+        step = obj.get("step_index")
+        step_label = f"Step {step}" if step is not None else "Step ?"
+        spec_diff_block: str | None = None
+
         if entry_type == "PLANNER_RESPONSE" and isinstance(obj.get("tool_calls"), list):
             has_missing_spec_read = False
             has_other_read = False
+            pending_spec_read_paths = []
             for tc in obj["tool_calls"]:
                 if not isinstance(tc, dict) or tc.get("name") != "read_file":
                     continue
@@ -640,6 +892,7 @@ def digest_transcript(
                 if not raw_path:
                     continue
                 if _is_allowed_spec_read(raw_path, allowed_spec_path):
+                    pending_spec_read_paths.append(raw_path)
                     p = Path(raw_path).expanduser()
                     if p.is_file():
                         upstream_ids.update(_extract_source_sessions_from_file(p))
@@ -647,19 +900,49 @@ def digest_transcript(
                         has_missing_spec_read = True
                 else:
                     has_other_read = True
+                    pending_spec_read_paths.append("")
             pending_spec_read = has_missing_spec_read and not has_other_read
-        elif entry_type == "GENERIC" and pending_spec_read:
+        elif entry_type == "GENERIC":
             body = _strip_timestamps(_sanitize_text(str(obj.get("content") or ""))).lstrip()
-            if READ_LINES_START_ONE_RE.match(body):
-                body_lines = body.splitlines()[1:4]
-                upstream_ids.update(_extract_source_sessions_from_lines(body_lines, READ_SOURCE_SESSIONS_RE))
-            pending_spec_read = False
+            if pending_spec_read:
+                if READ_LINES_START_ONE_RE.match(body):
+                    body_lines = body.splitlines()[1:4]
+                    upstream_ids.update(_extract_source_sessions_from_lines(body_lines, READ_SOURCE_SESSIONS_RE))
+                pending_spec_read = False
+
+            parsed_read = _extract_read_body_lines(body)
+            if parsed_read is not None and pending_spec_read_paths:
+                read_path = pending_spec_read_paths.pop(0)
+                if read_path:
+                    is_complete, start_l, end_l, total_l, content_lines = parsed_read
+                    norm_key = read_path.replace("\\", "/")
+                    if is_complete:
+                        if norm_key in spec_snapshots:
+                            spec_diff_block = _render_spec_read_diff(
+                                read_path, spec_snapshots[norm_key], content_lines, step_label
+                            )
+                        spec_snapshots[norm_key] = content_lines
+                    else:
+                        if norm_key in spec_snapshots:
+                            spec_diff_block = (
+                                f"- {step_label} [SPEC_DIFF {_compact_path(read_path)}]: "
+                                f"partial read (lines {start_l}-{end_l} of {total_l}), cannot compare"
+                            )
         else:
             pending_spec_read = False
+            pending_spec_read_paths = []
 
-        block = _format_entry(obj)
-        if block:
-            blocks.append(block)
+        occ = 0
+        if entry_type == "SYSTEM_MESSAGE" and isinstance(step, int):
+            occ = sys_msg_occ_by_step.get(step, 0)
+            sys_msg_occ_by_step[step] = occ + 1
+
+        if spec_diff_block is not None:
+            blocks.append(spec_diff_block)
+        else:
+            block = _format_entry(obj, hydrator=hydrator, sys_msg_occ=occ)
+            if block:
+                blocks.append(block)
     return _sanitize_text("\n\n".join(blocks) + "\n"), steps, child_ids, upstream_ids
 
 

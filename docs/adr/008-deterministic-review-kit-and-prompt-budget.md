@@ -1,0 +1,6 @@
+# ADR 008: Deterministic Review Kit, Shared Preflight, and Prompt Budgets
+
+- Status: active (v1.1.0 architecture paradigm)
+- Context: Repeated natural-language prompt patches for diff inspection, command batching, review closure, and planning gates inflated skill/agent prose, introduced contradictory instructions, and still allowed regressions across real sessions.
+- Decision: Apply a Less-is-More paradigm while preserving 9 skills, 4 least-privilege agents, 0 rules, 0 hooks, and zero external dependencies. Sink recurring mechanical tasks into stdlib tools: (1) `scripts/review_kit.py` (`brief`, `check`, `audit-close`) as the read-only review workbench; (2) shared 5-point finalization preflight and cross-stage content fingerprinting in `scripts/spec_hub.py` and `preflight_ship.py`; (3) hard prompt budgets in `scripts/validate_plugin.py` (agents `<=1100` body / `<=160` list item; skills `<=4200` / refs `<=4000` / list item `<=200` chars plus combined-load reporting); (4) full-log lazy hydration, Spec diffing, and command folding in `digest_transcript.py`; and (5) manual isolated AGY A/B benching via `scripts/bench_runner.py`.
+- Consequences: Prompts stay compact and focus on architecture contracts and non-obvious platform boundaries, while mechanical gates enforce review completeness, Spec validity, and anti-bloat discipline deterministically.

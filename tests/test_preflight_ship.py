@@ -632,14 +632,50 @@ class PreflightShipTests(unittest.TestCase):
             spec_id = json.loads(p_init.stdout)["spec_id"]
             spec_path = Path(json.loads(p_init.stdout)["path"])
 
+            # Fill and finalize spec before recording reviewed commits
+            s_lines = spec_path.read_text(encoding="utf-8").splitlines()
+            spec_path.write_text(
+                "\n".join(s_lines[:4])
+                + "\n## 背景与痛点\n- 发版前需核对已审提交\n## 期望行为与场景\n- 预检自动校验最新审查指纹\n"
+                + "\n---\n## Agent 执行契约\n- [ ] 发版预检单测通过\n",
+                encoding="utf-8",
+            )
+            p_fin = _run_py(spec_hub_script, "record", "--ref", spec_id, "--stage", "grill", "--status", "ready", env=env)
+            self.assertEqual(p_fin.returncode, 0, p_fin.stdout + p_fin.stderr)
+
+            # Modifying a finalized v2 Spec BEFORE any reviewed record is recorded must block preflight_ship even with CLI --reviewed-sha
+            orig_ready_text = spec_path.read_text(encoding="utf-8")
+            spec_path.write_text(orig_ready_text.replace("预检自动校验最新审查指纹", "临时偷偷篡改需求正文"), encoding="utf-8")
+            p_mod_block = _run_py(
+                PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--mode", "merge", "--spec", spec_id, "--reviewed-sha", sha2, env=env
+            )
+            self.assertEqual(p_mod_block.returncode, 2, p_mod_block.stdout + p_mod_block.stderr)
+            mod_data = json.loads(p_mod_block.stdout)
+            self.assertIn("SPEC_MODIFIED_AFTER_FINALIZE", {b["code"] for b in mod_data["blockers"]})
+            self.assertTrue(mod_data["spec"]["spec_modified_since_ready"])
+            # Restore finalized content before continuing
+            spec_path.write_text(orig_ready_text, encoding="utf-8")
+
             # Multi-round records: run(sha1) -> rework(no sha) -> run(sha2) -> detail-grill(no sha) -> retro(no sha)
             _run_py(spec_hub_script, "record", "--ref", spec_id, "--stage", "run", "--reviewed-sha", sha1[:8], env=env)
             _run_py(spec_hub_script, "record", "--ref", spec_id, "--stage", "rework", "--note", "rework note", env=env)
-            _run_py(spec_hub_script, "record", "--ref", spec_id, "--stage", "run", "--reviewed-sha", sha2[:8], env=env)
+            _run_py(
+                spec_hub_script,
+                "record",
+                "--ref",
+                spec_id,
+                "--stage",
+                "run",
+                "--reviewed-sha",
+                sha2[:8],
+                "--deferred",
+                "P2-1: polish copy later",
+                env=env,
+            )
             _run_py(spec_hub_script, "record", "--ref", spec_id, "--stage", "detail-grill", "--note", "detail done", env=env)
             _run_py(spec_hub_script, "record", "--ref", spec_id, "--stage", "retro", "--note", "retro done", env=env)
 
-            # preflight --spec picks sha2 (latest non-empty reviewed_sha), ignoring trailing entries without SHA
+            # preflight --spec picks sha2 (latest non-empty reviewed_sha), ignoring trailing entries without SHA, and carries deferred notes
             p_pre = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--mode", "merge", "--spec", spec_id, env=env)
             self.assertEqual(p_pre.returncode, 0, p_pre.stdout + p_pre.stderr)
             pre_data = json.loads(p_pre.stdout)
@@ -647,6 +683,8 @@ class PreflightShipTests(unittest.TestCase):
             self.assertEqual(pre_data["unreviewed_commits_after_review"], [])
             self.assertEqual(pre_data["spec"]["spec_id"], spec_id)
             self.assertEqual(pre_data["spec"]["unresolved_todos"], 0)
+            self.assertFalse(pre_data["spec"]["review_stale"])
+            self.assertIn("P2-1: polish copy later", pre_data["spec"]["deferred_notes"])
 
             # Explicit --reviewed-sha overrides --spec reviewed_sha
             p_override = _run_py(
@@ -657,18 +695,24 @@ class PreflightShipTests(unittest.TestCase):
             self.assertEqual(ov_data["reviewed_sha"], sha1)
             self.assertEqual(len(ov_data["unreviewed_commits_after_review"]), 1)
 
-            # Unresolved > [!QUESTION], list-leading TODO:, and draft detail emit warnings
+            # Substantive edit to Spec body invalidates old review -> BLOCKED with STALE_REVIEW_AFTER_SPEC_CHANGE
+            cur_text = spec_path.read_text(encoding="utf-8")
+            human_p, sep, foot_p = cur_text.partition("\n\n---\n## Dev Loop")
             spec_path.write_text(
-                spec_path.read_text(encoding="utf-8")
+                human_p
                 + "\n> [!QUESTION] Open ship question?\n"
                 + "- TODO: Fill missing rollback step\n"
-                + "```markdown\n- TODO: inside fence must be ignored\n```\n",
+                + "```markdown\n- TODO: inside fence must be ignored\n```\n"
+                + sep
+                + foot_p,
                 encoding="utf-8",
             )
             _run_py(spec_hub_script, "detail", "--main", spec_id, "--topic", "edge-cases", env=env)
             p_warn = _run_py(PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--mode", "merge", "--spec", spec_id, env=env)
-            self.assertEqual(p_warn.returncode, 0, p_warn.stdout + p_warn.stderr)
+            self.assertEqual(p_warn.returncode, 2, p_warn.stdout + p_warn.stderr)
             w_data = json.loads(p_warn.stdout)
+            self.assertIn("STALE_REVIEW_AFTER_SPEC_CHANGE", {b["code"] for b in w_data["blockers"]})
+            self.assertTrue(w_data["spec"]["review_stale"])
             self.assertEqual(w_data["spec"]["unresolved_questions"], 1)
             self.assertEqual(w_data["spec"]["unresolved_todos"], 1)
             self.assertEqual(w_data["spec"]["draft_details"], ["edge-cases"])
@@ -710,6 +754,41 @@ class PreflightShipTests(unittest.TestCase):
             bad_rec_data = json.loads(p_bad_rec_cwd.stdout)
             self.assertEqual(bad_rec_data.get("code"), "INVALID_CWD")
             self.assertTrue(bad_rec_data.get("fix"))
+
+            # Stale review blocks --record-ship until spec is re-finalized and re-reviewed
+            p_stale_ship = _run_py(
+                PREFLIGHT_SHIP_SCRIPT, "--cwd", str(repo), "--record-ship", "--spec", spec_id, "--shipped", "v0.9.0", env=env
+            )
+            self.assertEqual(p_stale_ship.returncode, 2)
+            self.assertEqual(json.loads(p_stale_ship.stdout).get("code"), "STALE_REVIEW_AFTER_SPEC_CHANGE")
+
+            # Finalize detail, remove QUESTION/TODO, re-finalize spec and re-record review -> --record-ship succeeds
+            det_edge = spec_path.parent / "details" / "edge-cases.md"
+            de_lines = det_edge.read_text(encoding="utf-8").splitlines()
+            det_edge.write_text(
+                "\n".join(de_lines[:4])
+                + "\n## 承接主 Spec 边界\n"
+                + f"- 主 Spec: {spec_id} ([spec.md](../spec.md))\n"
+                + "## 细化场景与行为\n- 覆盖所有边界分支\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                _run_py(spec_hub_script, "detail-done", "--ref", f"{spec_id}/details/edge-cases", env=env).returncode, 0
+            )
+            cleaned = (
+                spec_path.read_text(encoding="utf-8")
+                .replace("\n> [!QUESTION] Open ship question?\n", "\n")
+                .replace("- TODO: Fill missing rollback step\n", "")
+            )
+            spec_path.write_text(cleaned, encoding="utf-8")
+            self.assertEqual(
+                _run_py(spec_hub_script, "record", "--ref", spec_id, "--stage", "rework", "--status", "ready", env=env).returncode,
+                0,
+            )
+            self.assertEqual(
+                _run_py(spec_hub_script, "record", "--ref", spec_id, "--stage", "run", "--reviewed-sha", sha2[:8], env=env).returncode,
+                0,
+            )
 
             p_rec_ship = _run_py(
                 PREFLIGHT_SHIP_SCRIPT,

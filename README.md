@@ -35,11 +35,15 @@ agy plugin install https://github.com/gzy31007/agy-dev
 | `/agy-dev:debug-fix` | 研发专用 | 依据真实报错复现故障、隔离根因，先报诊单获批后最小修复，可选读取并回签既有 Spec |
 | `/agy-dev:swarm-ship` | 研发专用 | 执行机械预检（支持 `--spec` 自动提取最新已审 SHA 与批注告警），授权交付后回写最终状态 |
 
-## 持久化 Spec 中枢（研发 Dev Loop）
+## 持久化 Spec 中枢与确定性工具底座（研发 Dev Loop）
 
-研发主链共用零依赖 `scripts/spec_hub.py`，默认将 Spec 持久化到真实家目录 `~/.agy-specs/<project>/<YYYY-MM-DD>-<slug>/spec.md`（支持 `AGY_SPEC_ROOT` 覆写与历史 `brain/` 只读回退），跨多 AGY 账号与本机编辑器无缝共享且隔离于业务 Git 仓库之外。
+研发主链共用零依赖标准库底座：
 
-单文件采用物理分区：仅主会话经确定性脚本维护头部元数据、顶部单行状态条与底部 `## Dev Loop 交接记录`（含阶段流水、同目录 `details/<topic>.md` 附页状态与幂等双向 Backlink），子代理写盘被机械拦截，人类正文区零改动。无 Spec 的轻量小修与学习办公简报照常零强制接入。
+- **Spec 中枢**（`scripts/spec_hub.py`）：默认将 Spec 持久化到真实家目录 `~/.agy-specs/<project>/<YYYY-MM-DD>-<slug>/spec.md`（支持 `AGY_SPEC_ROOT` 与历史 `brain/` 回退），跨账号共享且隔离于业务 Git 仓。研发契约初始为草稿，经共用 `preflight` 与 `check-snippet` 预检通过后定稿锁内容指纹，防跳过定稿与改版后沿用过期审查。
+- **三合一审查工作台**（`scripts/review_kit.py`）：提供 `brief`（变更快照与字节/行数双控、无 Git SHA-256 指纹）、`check`（批量快检保尾运行器与跑前跑后工作树快照核对）与 `audit-close`（发现与视觉结案完整性核验）。
+- **硬体积预算与复盘保真**：`scripts/validate_plugin.py` 机械约束角色与技能正文及单条列表项长度并报告「技能 + 透镜」组合加载总量；`digest_transcript.py` 支持按步号从完整日志懒补全截断裁决、常规附页行差异与长命令折叠脱敏。
+
+无 Spec 的轻量小修与学习办公简报照常零强制接入。
 
 ## 内置专职角色包（4 个）
 
@@ -71,4 +75,10 @@ agy plugin install .
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/eval_runner.py --dry-run
+```
+
+如需运行严格隔离的真实 AGY 基线对照评测（手动按需触发，零污染本机配置与 `~/.agy-specs`），可运行：
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/bench_runner.py --help
 ```

@@ -219,6 +219,51 @@ class ResolveSpecTests(unittest.TestCase):
             self.assertEqual(len(data["draft_details"]), 1)
             self.assertEqual(len(data["warnings"]), 3)
 
+            # Draft v2 spec rejects skipping finalization before recording reviewed SHA
+            p_skip = _run_py(
+                RESOLVE_SCRIPT,
+                "--ref",
+                spec_id,
+                "--record",
+                "--stage",
+                "run",
+                "--branch",
+                "feat/search-v2",
+                "--reviewed-sha",
+                "deadbeef",
+                "--cwd",
+                str(work_dir),
+                env=env,
+            )
+            self.assertEqual(p_skip.returncode, 2)
+            self.assertEqual(json.loads(p_skip.stdout).get("code"), "UNFINALIZED_SPEC")
+
+            # Clean detail & main spec, finalize both, then record run handoff cleanly
+            det_path = spec_path.parent / "details" / "ranking.md"
+            d_lines = det_path.read_text(encoding="utf-8").splitlines()
+            det_path.write_text(
+                "\n".join(d_lines[:4])
+                + "\n## 承接主 Spec 边界\n"
+                + f"- 主 Spec: {spec_id} ([spec.md](../spec.md))\n"
+                + "## 细化场景与行为\n- 排序权重按相关性降序\n",
+                encoding="utf-8",
+            )
+            p_dd = _run_py(spec_hub_script, "detail-done", "--ref", f"{spec_id}/details/ranking", env=env)
+            self.assertEqual(p_dd.returncode, 0, p_dd.stdout + p_dd.stderr)
+
+            m_text = spec_path.read_text(encoding="utf-8")
+            m_lines = m_text.splitlines()
+            footer = m_text.split("\n\n---\n## Dev Loop", 1)[1]
+            spec_path.write_text(
+                "\n".join(m_lines[:4])
+                + "\n## 背景与痛点\n- 检索召回率不足\n## 期望行为与场景\n- 启用新版索引策略并设 5s 超时\n"
+                + "\n---\n## Agent 执行契约\n- [ ] 排序单测通过\n\n---\n## Dev Loop"
+                + footer,
+                encoding="utf-8",
+            )
+            p_ready = _run_py(spec_hub_script, "record", "--ref", spec_id, "--stage", "grill", "--status", "ready", env=env)
+            self.assertEqual(p_ready.returncode, 0, p_ready.stdout + p_ready.stderr)
+
             # Record run handoff via resolve_spec.py --record
             p_rec = _run_py(
                 RESOLVE_SCRIPT,
@@ -231,6 +276,8 @@ class ResolveSpecTests(unittest.TestCase):
                 "feat/search-v2",
                 "--reviewed-sha",
                 "deadbeef",
+                "--deferred",
+                "P2-9: defer icon tweak",
                 "--note",
                 "tests green",
                 "--cwd",

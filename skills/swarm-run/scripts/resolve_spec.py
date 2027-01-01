@@ -66,6 +66,7 @@ def main() -> int:
     ap.add_argument("--reviewed-sha", default="", help="Blind-reviewed commit SHA when --record is set.")
     ap.add_argument("--shipped", default="", help="Shipped SHA/tag/PR link when --record is set.")
     ap.add_argument("--note", default="", help="Concise one-line handoff summary when --record is set.")
+    ap.add_argument("--deferred", default="", help="Optional deferred exemptions summary when --record is set.")
     ap.add_argument("--status", choices=spec_hub.VALID_STATUSES, default="", help="Optional explicit Spec status.")
     ap.add_argument("--session-id", default="", help="Override current conversation UUID.")
     ap.add_argument("--extra-sessions", default="", help="Comma-separated upstream UUIDs (e.g. from checkpoint).")
@@ -95,6 +96,7 @@ def main() -> int:
             reviewed_sha=args.reviewed_sha,
             shipped=args.shipped,
             note=args.note,
+            deferred=args.deferred,
             status=args.status.strip() or None,
             session_id=args.session_id.strip() or None,
             extra_sessions=extra,

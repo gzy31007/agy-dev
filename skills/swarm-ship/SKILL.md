@@ -10,7 +10,8 @@ disable-model-invocation: true
 
 ## Workflow
 
-1. **运行机械预检**：先执行零依赖预检脚本核查工作树、分支基线、主干分叉、敏感信息、审后未审提交、标签冲突及 Spec 告警。若入口携带 `Spec: <ref>`，直接传 `--spec <ref>` 自动读取 Spec 最新 `reviewed_sha`（显式 `--reviewed-sha` 优先）并扫描未消费 `> [!QUESTION]` 批注、未填 `TODO:` 与未定稿 `draft_details`（严禁对细化附页直接发版）。返回 `BLOCKED`（退出码 `2`）时按 `blockers[].fix` 原样汇报并停手，严禁跳过预检。
+1. **运行机械预检**：执行零依赖预检脚本核查工作树、分支基线、主干分叉、敏感信息、审后未审提交、标签冲突及 Spec 指纹一致性。
+   - 携带 `Spec: <ref>` 时传 `--spec <ref>` 提取最新 `reviewed_sha`（显式 `--reviewed-sha` 优先），校验定稿态、过期审查（`STALE_REVIEW_AFTER_SPEC_CHANGE`）、延期透传及批注/TODO/附页；遇 `BLOCKED` 停手。
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 <swarm-ship-dir>/scripts/preflight_ship.py --cwd . --mode <merge|release|pr> [--spec <Spec短码或路径>] [--base <主干>] [--tag vX.Y.Z] [--reviewed-sha <已审SHA>]
@@ -25,7 +26,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 <swarm-ship-dir>/scripts/preflight_ship.py --c
 | `风险与回滚` | 可逆性评估（本地合入可逆、远端标签与 Release 难逆）、审后未审改动或遗留批注风险提示与一条可执行回滚命令 |
 
    - **默认一次拍板**：在回复正文直接列出带编号的具体可选项（合入方式、是否推送远端；若分支混杂多个不相关主题，额外提供「按主题拆分为多条提交」选项），严禁仅留冒号或依赖外部弹窗组件；未获明确授权时默认仅本地落地。
-   - **免冗余二次确认豁免**：仅在 `merge` 或 `pr` 模式下，当用户首轮指令已同时明确指定「合入策略（如 squash / ff-only）、目标分支与是否推送远端」，且 `preflight_ship.py` 返回 `READY` 且 `warnings` 为空（零 `local_base_ahead`、零 `stacked_branches`、零 `unreviewed_commits_after_review`、零遗留批注与未定稿附页）时，输出三块摘要后可直接执行交付。凡属 `release` 打标发版、存在任何预检告警或存在未审追加提交，一律停下复核待用户明确确认后再写库。
+   - **免冗余二次确认豁免**：仅在 `merge`/`pr` 模式且用户首轮已指定策略、目标分支与是否推送，同时 `preflight_ship.py` 返回 `READY` 且 `warnings` 为空时，输出摘要后直接交付。凡 `release` 发版、存在任意告警或未审追加提交均须停下确认。
    - **拆提交后必复测**：若用户选择或手工拆分、改写提交历史，完成拆改后必须重新运行核心验证测试确认全绿，再执行合入或推送。
 
 3. **按三档模式执行交付**：严格遵循用户拍板的模式与远端授权边界。
@@ -36,7 +37,8 @@ PYTHONDONTWRITEBYTECODE=1 python3 <swarm-ship-dir>/scripts/preflight_ship.py --c
 | `release` | 若在特性分支则先按 `merge` 合入并同步预检列出的全部版本号文件（含根目录与一级子目录清单）-> 确认验证通过后打带注释标签 `vX.Y.Z`（若 `base_branch_worktree` 非空，在主干工作树内完成合入、改版本与打标）-> 按授权推送主干与标签 -> 若本机有 `gh` 且用户同意则运行 `gh release create vX.Y.Z --title "vX.Y.Z" --generate-notes` | 标签重名或版本号漏改时停在打标前；不自动维护 `CHANGELOG.md` |
 | `pr` | 保持本地主干零修改 -> 按授权推送特性分支 -> 本机有 `gh` 时创建附带改动摘要、三行动机与实跑证据的 PR，否则输出 PR 标题与正文供手动粘贴 | 严禁直接修改受保护主干或推送非当前特性分支 |
 
-4. **终态核验、Spec 回签与收尾**：核对 `git status --porcelain` 为空且主干、标签或 PR 指向预期提交。若本次携带 `Spec: <ref>`，由主会话运行 `scripts/preflight_ship.py --record-ship --spec <ref> --cwd . --shipped <最终SHA/Tag/PR> --note "<交付摘要>"` 回写底部交接区并将顶部状态同步为 `[!SUCCESS] 已交付`（严禁改动人类正文）。向用户汇报最终 SHA、标签或链接；若本轮经历返工或阻塞，提示按需运行 `/agy-dev:swarm-retro Spec: <8位id>`（无 Spec 时按需传会话短码）。
+4. **终态核验、Spec 回签与收尾**：核对 `git status --porcelain` 为空且主干、标签或 PR 指向目标提交。
+   - 携带 `Spec: <ref>` 时，主会话跑 `scripts/preflight_ship.py --record-ship --spec <ref> --cwd . --shipped <SHA/Tag/PR> --note "<摘要>"` 回签并切状态为 `[!SUCCESS] 已交付`；经历返工或阻塞时提示 `/agy-dev:swarm-retro Spec: <8位id>`。
 
 ## On-Demand Scripts
 

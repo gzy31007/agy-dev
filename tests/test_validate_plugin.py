@@ -250,6 +250,43 @@ class ValidatePluginUnitTests(unittest.TestCase):
             self.assertEqual(len(hits), 1, hits)
             self.assertIn("cjk_paren_before_bold_close", hits[0])
 
+    def test_prompt_budget_body_and_wrapped_list_item_limits(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _create_valid_plugin(root)
+            # Agent exceeding 1100 body chars and a wrapped list item exceeding 160 chars
+            long_wrapped = "- " + ("a" * 90) + "\n  " + ("b" * 90) + "\n"
+            table_padding = "\n".join(f"| k{i} | " + ("v" * 40) + " |" for i in range(25))
+            (root / "agents" / "agy-scout.md").write_text(
+                _agent_md("agy-scout", "[read_file, search_web]", body=long_wrapped + "\n| a | b |\n| - | - |\n" + table_padding + "\n"),
+                encoding="utf-8",
+            )
+            # Skill reference exceeding 4000 body chars and a list item > 200 chars
+            ref_dir = root / "skills" / "demo-skill" / "references"
+            ref_dir.mkdir(parents=True)
+            (ref_dir / "lens.md").write_text(
+                "# Lens\n\n- " + ("c" * 120) + "\n  " + ("d" * 100) + "\n\n```text\n" + ("x" * 4100) + "\n```\n",
+                encoding="utf-8",
+            )
+            (root / "skills" / "demo-skill" / "SKILL.md").write_text(
+                "---\n"
+                "name: demo-skill\n"
+                'description: "用于演示校验流程并输出结构化摘要，当测试需要最小合法技能包时触发，勿用于业务开发。"\n'
+                "---\n\n"
+                "# Demo Skill\n\n"
+                "按需读取 `references/lens.md` 并返回结论。\n",
+                encoding="utf-8",
+            )
+            errors = validate_plugin.validate_repo(root, skip_agy=True)
+            joined = "\n".join(errors)
+            self.assertIn("agents/agy-scout.md: body_budget_exceeded", joined)
+            self.assertIn("agents/agy-scout.md:", joined)
+            self.assertIn("list_item_budget_exceeded", joined)
+            self.assertIn("skills/demo-skill/references/lens.md: body_budget_exceeded", joined)
+            budgets = validate_plugin.compute_prompt_budgets(root)
+            self.assertEqual(len(budgets["combined_loads"]), 1)
+            self.assertGreater(budgets["combined_loads"][0]["combined_chars"], 4000)
+
     def test_eval_runner_dry_run_and_list_pass(self) -> None:
         proc_list = _run_py(EVAL_RUNNER_SCRIPT, "--list")
         self.assertEqual(proc_list.returncode, 0, proc_list.stdout + proc_list.stderr)

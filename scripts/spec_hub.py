@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -64,6 +65,36 @@ VALID_RELS = ("bugfix", "feature", "extends", "ref")
 ENTRY_LINE_RE = re.compile(r"^- \[([^\]]+)\]\s+\[([a-z-]+)\]\s*(.*)$")
 DETAIL_LINE_RE = re.compile(r"^- \[([^\]]+)\]\(([^)]+)\)\s*\|\s*status:(\S+)\s*$")
 LINK_LINE_RE = re.compile(r"^- \[(->|<-)\s+([a-z-]+)\]\s+([0-9a-f]{8})\s*\|\s*\[([^\]]+)\]\(([^)]+)\)\s*$", re.I)
+
+CURRENT_SPEC_SCHEMA = "2"
+EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]")
+FULLWIDTH_PUNCT_RE = re.compile(r"[，。：；（）？！、「」“”‘’【】…—]")
+SOURCE_PATH_LEAK_RE = re.compile(
+    r"(?:^|[\s(`\"'])(?:src|lib|app|pkg|cmd|internal|scripts|tests|skills|agents|components|server|client)/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+"
+)
+TEMPLATE_PLACEHOLDER_PATTERNS = (
+    "<待命名>",
+    "<必填>",
+    "(待补充)",
+    "(现状哪里不顺手",
+    "(按 \"当 ... 时",
+    "(技术限制, 须保留的旧行为",
+    "(做成什么样算满意",
+    "(明确排除的范围",
+    "(AI 自动填入开场附带",
+    "(本专项的边界约束",
+)
+REPO_RULE_DOC_CANDIDATES = (
+    "AGENTS.md",
+    "CODING_STANDARDS.md",
+    "CONTRIBUTING.md",
+    "VERIFICATION.md",
+    "CLAUDE.md",
+)
+BANNED_PHRASES_FALLBACK = ("不是", "不能", "不把", "不等于", "不能看作")
+STYLE_BANNED_FALLBACK = ("不再", "原先", "旧版", "已废弃", "实测", "已经", "口径", "红线", "踩坑")
+INLINE_CODE_RE = re.compile(r"`[^`]+`")
+IGNORED_SCAN_DIRS = frozenset({".git", "__pycache__", "node_modules", ".venv", "venv", "dist", "build", "target"})
 
 
 def resolve_real_home(home: Path | None = None) -> Path:
@@ -269,6 +300,8 @@ def parse_spec_meta(lines: list[str]) -> dict[str, Any] | None:
             "project": kv.get("project", ""),
             "links": list(dict.fromkeys(links)),
             "status": kv.get("status", ""),
+            "fp": kv.get("fp", "").lower(),
+            "schema": kv.get("schema", ""),
         }
     return None
 
@@ -284,6 +317,7 @@ def parse_detail_meta(lines: list[str]) -> dict[str, str] | None:
             "main": kv.get("main", "").lower(),
             "topic": kv.get("topic", ""),
             "status": kv.get("status", "draft"),
+            "fp": kv.get("fp", "").lower(),
         }
     return None
 
@@ -295,13 +329,87 @@ def _format_source_sessions_line(sessions: list[str]) -> str:
     return "<!-- agy-source-sessions: -->"
 
 
-def _format_spec_meta_line(spec_id: str, project: str, links: list[str], status: str) -> str:
+def _format_spec_meta_line(
+    spec_id: str,
+    project: str,
+    links: list[str],
+    status: str,
+    *,
+    fp: str = "",
+    schema: str = "",
+) -> str:
     dedup_links = list(dict.fromkeys(lk.strip().lower() for lk in links if HEX8_RE.match(lk.strip())))
-    return f"<!-- agy-spec-meta: id={spec_id}; project={project}; links={','.join(dedup_links)}; status={status} -->"
+    parts = [
+        f"id={spec_id}",
+        f"project={project}",
+        f"links={','.join(dedup_links)}",
+        f"status={status}",
+    ]
+    if fp:
+        parts.append(f"fp={fp.lower()}")
+    if schema:
+        parts.append(f"schema={schema}")
+    return f"<!-- agy-spec-meta: {'; '.join(parts)} -->"
 
 
-def _format_detail_meta_line(main_id: str, topic: str, status: str) -> str:
-    return f"<!-- agy-detail-meta: main={main_id}; topic={topic}; status={status} -->"
+def _format_detail_meta_line(main_id: str, topic: str, status: str, *, fp: str = "") -> str:
+    parts = [f"main={main_id}", f"topic={topic}", f"status={status}"]
+    if fp:
+        parts.append(f"fp={fp.lower()}")
+    return f"<!-- agy-detail-meta: {'; '.join(parts)} -->"
+
+
+def _normalize_substantive_text(text: str) -> str:
+    """Extract substantive content excluding header comments, top 1-line status callout, and handoff footer."""
+    human_zone, _, _ = split_human_and_footer(text)
+    lines = human_zone.splitlines()
+    out: list[str] = []
+    title_seen = False
+    skip_next_status = False
+    for idx, line in enumerate(lines):
+        if idx < 4 and (
+            SOURCE_SESSIONS_RE.match(line) or SPEC_META_RE.match(line) or DETAIL_META_RE.match(line)
+        ):
+            continue
+        if skip_next_status:
+            skip_next_status = False
+            if TOP_STATUS_RE.match(line):
+                continue
+        if not title_seen and line.startswith("# "):
+            title_seen = True
+            skip_next_status = True
+        out.append(line.rstrip())
+    return "\n".join(out).strip()
+
+
+def compute_detail_fingerprint(detail_path: Path) -> str:
+    """Return 12-char SHA-256 fingerprint of a detail page's substantive body."""
+    text = detail_path.read_text(encoding="utf-8", errors="replace")
+    norm = _normalize_substantive_text(text)
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:12]
+
+
+def compute_spec_fingerprint(spec_path: Path) -> str:
+    """Return 12-char SHA-256 fingerprint covering main human body + Agent contract + all detail pages.
+
+    Excludes header metadata comments, top 1-line status callout, and bottom ## Dev Loop 交接记录,
+    so status updates and handoff/retro log appends never invalidate reviews while edits to prose,
+    execution contract, or detail pages deterministically change the fingerprint.
+    """
+    resolved = spec_path.resolve()
+    h = hashlib.sha256()
+    main_norm = _normalize_substantive_text(resolved.read_text(encoding="utf-8", errors="replace"))
+    h.update(b"MAIN\n")
+    h.update(main_norm.encode("utf-8"))
+    if resolved.name == "spec.md":
+        details_dir = resolved.parent / "details"
+        if details_dir.is_dir():
+            for p in sorted(details_dir.glob("*.md")):
+                if p.is_file():
+                    det_norm = _normalize_substantive_text(p.read_text(encoding="utf-8", errors="replace"))
+                    h.update(f"\nDETAIL:{p.name}\n".encode("utf-8"))
+                    h.update(det_norm.encode("utf-8"))
+    return h.hexdigest()[:12]
 
 
 def _iter_non_fenced_lines(path: Path) -> list[str]:
@@ -423,6 +531,8 @@ def parse_footer(footer_body: str) -> dict[str, Any]:
                     "branch": "",
                     "reviewed": "",
                     "shipped": "",
+                    "fp": "",
+                    "deferred": "",
                     "note": "",
                 }
                 for chunk in rest.split(" | "):
@@ -432,7 +542,7 @@ def parse_footer(footer_body: str) -> dict[str, Any]:
                     k, v = part.split(":", 1)
                     key = k.strip().lower()
                     val = v.strip()
-                    if key in ("session", "branch", "reviewed", "shipped", "note"):
+                    if key in ("session", "branch", "reviewed", "shipped", "fp", "deferred", "note"):
                         item[key] = val
                 entries.append(item)
             else:
@@ -467,6 +577,8 @@ def format_entry_line(
     branch: str = "",
     reviewed: str = "",
     shipped: str = "",
+    fp: str = "",
+    deferred: str = "",
     note: str = "",
 ) -> str:
     """Format one single-line Dev Loop handoff log entry."""
@@ -480,6 +592,11 @@ def format_entry_line(
         parts.append(f"reviewed:{reviewed}")
     if shipped:
         parts.append(f"shipped:{shipped}")
+    if fp:
+        parts.append(f"fp:{fp}")
+    if deferred:
+        clean_def = " ".join(deferred.replace("|", "/").split())
+        parts.append(f"deferred:{clean_def}")
     if note:
         clean_note = " ".join(note.replace("|", "/").split())
         parts.append(f"note:{clean_note}")
@@ -569,7 +686,9 @@ def update_human_header_and_status(
             project = str(meta_updates.get("project") if "project" in meta_updates else cur.get("project", ""))
             links = list(meta_updates.get("links") if "links" in meta_updates else cur.get("links", []))
             status = str(meta_updates.get("status") if "status" in meta_updates else cur.get("status", ""))
-            lines[meta_idx] = _format_spec_meta_line(spec_id, project, links, status) + eol
+            fp = str(meta_updates.get("fp") if "fp" in meta_updates else cur.get("fp", ""))
+            schema = str(meta_updates.get("schema") if "schema" in meta_updates else cur.get("schema", ""))
+            lines[meta_idx] = _format_spec_meta_line(spec_id, project, links, status, fp=fp, schema=schema) + eol
 
     # 3. Update agy-detail-meta in place if present and detail_meta_updates provided
     if detail_meta_updates:
@@ -579,7 +698,8 @@ def update_human_header_and_status(
             main_id = str(detail_meta_updates.get("main") or cur_d.get("main") or "")
             topic = str(detail_meta_updates.get("topic") or cur_d.get("topic") or "")
             status = str(detail_meta_updates.get("status") or cur_d.get("status") or "draft")
-            lines[d_idx] = _format_detail_meta_line(main_id, topic, status) + eol
+            fp_d = str(detail_meta_updates.get("fp") if "fp" in detail_meta_updates else cur_d.get("fp", ""))
+            lines[d_idx] = _format_detail_meta_line(main_id, topic, status, fp=fp_d) + eol
 
     # 4. Update single status callout immediately below first # Title (D10)
     if new_status_callout is not None:
@@ -670,20 +790,37 @@ def inspect_spec_file(path: Path, source: str = "hub") -> dict[str, Any]:
     entries = parsed_footer["entries"]
 
     latest_reviewed_sha = ""
+    latest_reviewed_fp = ""
     latest_shipped_ref = ""
+    deferred_notes: list[str] = []
     for entry in reversed(entries):
         if not latest_reviewed_sha and entry.get("reviewed"):
             latest_reviewed_sha = entry["reviewed"]
+            latest_reviewed_fp = entry.get("fp", "")
         if not latest_shipped_ref and entry.get("shipped"):
             latest_shipped_ref = entry["shipped"]
-        if latest_reviewed_sha and latest_shipped_ref:
-            break
+        if entry.get("deferred"):
+            deferred_notes.append(entry["deferred"])
+    deferred_notes.reverse()
 
     conv_id = _infer_conv_id_from_path(resolved) or (sessions[0] if sessions else "")
     spec_id = str(meta.get("id") or (conv_id[:8] if conv_id else ""))
     project = str(meta.get("project") or (resolved.parent.parent.name if source == "hub" else ""))
     slug = _dir_slug(resolved.parent.name) if source == "hub" else resolved.stem
     status = str(meta.get("status") or "")
+    schema = str(meta.get("schema") or "")
+    locked_fp = str(meta.get("fp") or "")
+    current_fp = compute_spec_fingerprint(resolved)
+
+    review_stale = False
+    stale_reviewed_sha = ""
+    effective_reviewed_sha = latest_reviewed_sha
+    if latest_reviewed_sha and latest_reviewed_fp and current_fp != latest_reviewed_fp:
+        review_stale = True
+        stale_reviewed_sha = latest_reviewed_sha
+        effective_reviewed_sha = ""
+
+    spec_modified_since_ready = bool(locked_fp and current_fp != locked_fp)
 
     details, draft_details = _scan_detail_files(resolved) if resolved.name == "spec.md" else ([], [])
     main_q = scan_unresolved_questions(resolved)
@@ -706,6 +843,15 @@ def inspect_spec_file(path: Path, source: str = "hub") -> dict[str, Any]:
             f"Found {len(draft_details)} draft detail page(s) not yet finalized: {topics}; "
             f"finalize via /agy-dev:spec-grill Spec: {spec_id}/details/<topic> or confirm before proceeding."
         )
+    if review_stale:
+        warnings.append(
+            f"Spec body, execution contract, or detail page changed after review '{stale_reviewed_sha}'; "
+            "previous review is now historical and must be re-verified."
+        )
+    elif spec_modified_since_ready and status in ("ready", "reviewed"):
+        warnings.append(
+            "Spec content or detail page changed after finalization; re-run preflight and re-finalize before handoff."
+        )
 
     return {
         "kind": "spec",
@@ -715,6 +861,10 @@ def inspect_spec_file(path: Path, source: str = "hub") -> dict[str, Any]:
         "slug": slug,
         "dir_name": resolved.parent.name,
         "status": status,
+        "schema": schema,
+        "fingerprint": current_fp,
+        "locked_fp": locked_fp,
+        "spec_modified_since_ready": spec_modified_since_ready,
         "path": str(resolved),
         "conversation_id": conv_id,
         "source_sessions": sessions,
@@ -723,7 +873,10 @@ def inspect_spec_file(path: Path, source: str = "hub") -> dict[str, Any]:
         "draft_details": draft_details,
         "links": parsed_footer["links"],
         "entries": entries,
-        "reviewed_sha": latest_reviewed_sha,
+        "reviewed_sha": effective_reviewed_sha,
+        "stale_reviewed_sha": stale_reviewed_sha,
+        "review_stale": review_stale,
+        "deferred_notes": deferred_notes,
         "shipped_ref": latest_shipped_ref,
         "unresolved_questions": total_q,
         "unresolved_todos": total_t,
@@ -1159,6 +1312,15 @@ def init_spec(
             "error": f"invalid --status: '{status}'",
             "fix": f"Choose --status from: {', '.join(VALID_STATUSES)}.",
         }
+    if status == "ready" and template in ("grill", "to-spec", "empty"):
+        return None, {
+            "error": (
+                "ready_requires_preflight: engineering Specs must start in 'draft' status and pass "
+                "finalization preflight after filling substantive content."
+            ),
+            "code": "READY_REQUIRES_PREFLIGHT",
+            "fix": "Initialize with --status draft, fill the contract body, then finalize via 'preflight' and 'record --status ready'.",
+        }
     if rel not in VALID_RELS:
         return None, {
             "error": f"invalid --rel: '{rel}'",
@@ -1282,7 +1444,7 @@ def init_spec(
     content = (
         _format_source_sessions_line(sessions)
         + "\n"
-        + _format_spec_meta_line(spec_id, proj, [], status)
+        + _format_spec_meta_line(spec_id, proj, [], status, schema=CURRENT_SPEC_SCHEMA)
         + "\n"
         + _default_spec_body(heading_title, template=template, status=status)
     )
@@ -1539,12 +1701,32 @@ def finalize_detail(
     main_id = str(main_info.get("spec_id") or detail_info.get("main_spec_id") or "")
     det_topic = str(detail_info.get("topic") or detail_path.stem)
 
+    # Shared preflight check for this detail page only (preserves file on failure)
+    pf_res, pf_err = preflight_spec(
+        ref=str(detail_path),
+        cwd=cwd,
+        spec_root=spec_root,
+        brain_root=brain_root,
+        home=home,
+        project=project,
+    )
+    if pf_err is not None:
+        return None, pf_err
+    if pf_res is not None and pf_res.get("status") != "PASS":
+        return None, {
+            "error": f"detail page '{det_topic}' failed finalization preflight",
+            "code": "DETAIL_PREFLIGHT_FAILED",
+            "blockers": pf_res.get("blockers", []),
+            "fix": "Resolve all preflight blockers in this detail page and re-run detail-done.",
+        }
+
     # 1. Update detail page itself
+    det_fp = compute_detail_fingerprint(detail_path)
     d_text = detail_path.read_text(encoding="utf-8", errors="replace")
     d_updated = update_human_header_and_status(
         d_text,
         add_sessions=[sid] if sid else None,
-        detail_meta_updates={"main": main_id, "topic": det_topic, "status": "done"},
+        detail_meta_updates={"main": main_id, "topic": det_topic, "status": "done", "fp": det_fp},
         new_status_callout=f"> [!DONE] 附页定稿 | 已回签主 Spec {main_id}",
     )
     atomic_write_text(detail_path, d_updated)
@@ -1703,6 +1885,403 @@ def _status_callout_for(status: str, *, branch: str = "", reviewed_sha: str = ""
     return None
 
 
+def _load_repo_phrase_rules(cwd: Path) -> tuple[bool, tuple[str, ...], tuple[str, ...]]:
+    """Detect whether cwd uses agy-dev validate_plugin phrasing rules."""
+    val_py = cwd / "scripts" / "validate_plugin.py"
+    if not val_py.is_file():
+        return False, (), ()
+    try:
+        text = val_py.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False, (), ()
+    if "BANNED_PHRASES" not in text or "STYLE_BANNED" not in text:
+        return False, (), ()
+    return True, BANNED_PHRASES_FALLBACK, STYLE_BANNED_FALLBACK
+
+
+def check_template_snippet(cwd: Path, snippet_text: str) -> dict[str, Any]:
+    """Check proposed template/copy snippet against target repo rules (graceful fallback for external repos)."""
+    target = cwd.expanduser().resolve()
+    has_agy_rules, banned_phrases, style_banned = _load_repo_phrase_rules(target)
+    if has_agy_rules:
+        violations: list[dict[str, Any]] = []
+        in_code = False
+        for lineno, line in enumerate(snippet_text.splitlines(), 1):
+            if line.strip().startswith("```"):
+                in_code = not in_code
+            for phrase in banned_phrases:
+                if phrase in line:
+                    violations.append({"line": lineno, "rule": "banned_phrase", "match": phrase})
+            for word in style_banned:
+                if word in line:
+                    violations.append({"line": lineno, "rule": "style_word", "match": word})
+            if EMOJI_RE.search(line):
+                violations.append({"line": lineno, "rule": "emoji", "match": "emoji"})
+            if not in_code and "）**" in INLINE_CODE_RE.sub("", line):
+                violations.append({"line": lineno, "rule": "cjk_paren_before_bold_close", "match": "）**"})
+        return {
+            "status": "FAIL" if violations else "PASS",
+            "mode": "agy_dev_repo_rules",
+            "violations": violations,
+            "fix": (
+                "Rewrite the proposed template snippet to remove banned phrases/style words before presenting to the user."
+                if violations
+                else ""
+            ),
+        }
+
+    rule_docs: list[str] = []
+    for rel in REPO_RULE_DOC_CANDIDATES:
+        if (target / rel).is_file():
+            rule_docs.append(rel)
+    rules_dir = target / ".agents" / "rules"
+    if rules_dir.is_dir():
+        for p in sorted(rules_dir.glob("*.md")):
+            rule_docs.append(p.relative_to(target).as_posix())
+    return {
+        "status": "PASS",
+        "mode": "external_repo_advisory",
+        "detected_rule_docs": rule_docs,
+        "advisory": (
+            f"External repo detected; review snippet against local rule doc(s): {', '.join(rule_docs)}."
+            if rule_docs
+            else "External repo detected with no local rule docs; no repository-specific phrase blockers applied."
+        ),
+        "violations": [],
+    }
+
+
+def _scan_downstream_markers(cwd: Path, markers: list[str], candidate_files: list[str]) -> dict[str, Any]:
+    """Scan cwd for downstream consumers referencing old markers/symbols."""
+    target = cwd.expanduser().resolve()
+    cand_set = {c.replace("\\", "/").lstrip("./") for c in candidate_files if c.strip()}
+    hits: dict[str, list[str]] = {m: [] for m in markers}
+    unlisted: set[str] = set()
+    if not target.is_dir() or not markers:
+        return {"markers_scanned": len(markers), "hits": hits, "unlisted_downstream_files": []}
+
+    for path in sorted(target.rglob("*")):
+        if not path.is_file():
+            continue
+        rel_parts = path.relative_to(target).parts
+        if any(p in IGNORED_SCAN_DIRS for p in rel_parts):
+            continue
+        if path.stat().st_size > 512_000:
+            continue
+        rel = path.relative_to(target).as_posix()
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            continue
+        if b"\x00" in raw[:4096]:
+            continue
+        text = raw.decode("utf-8", errors="replace")
+        for m in markers:
+            if m in text:
+                hits[m].append(rel)
+                if rel not in cand_set:
+                    unlisted.add(rel)
+    return {
+        "markers_scanned": len(markers),
+        "hits": hits,
+        "unlisted_downstream_files": sorted(unlisted),
+    }
+
+
+def _extract_sections(lines: list[str]) -> dict[str, list[str]]:
+    sections: dict[str, list[str]] = {}
+    current = "__preamble__"
+    sections[current] = []
+    in_fence = False
+    for line in lines:
+        s = line.strip()
+        if s.startswith(("```", "~~~")):
+            in_fence = not in_fence
+            sections[current].append(line)
+            continue
+        if not in_fence and s.startswith("## "):
+            current = s
+            sections.setdefault(current, [])
+            continue
+        sections[current].append(line)
+    return sections
+
+
+def _section_has_substance(lines: list[str]) -> bool:
+    for ln in lines:
+        s = ln.strip()
+        if not s or s == "---" or s.startswith("<!--"):
+            continue
+        if any(pat in s for pat in TEMPLATE_PLACEHOLDER_PATTERNS):
+            continue
+        # Strip leading bullet marker
+        content = re.sub(r"^(?:[-*+]|\d+\.)\s*", "", s).strip()
+        if content and content not in ("()", "(无)", "无", "-", "..."):
+            return True
+    return False
+
+
+def _extract_marked_snippets(text: str) -> list[str]:
+    snippets: list[str] = []
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        if "<!-- agy-template-snippet -->" in lines[i]:
+            i += 1
+            if i < len(lines) and lines[i].strip().startswith("```"):
+                i += 1
+                buf: list[str] = []
+                while i < len(lines) and not lines[i].strip().startswith("```"):
+                    buf.append(lines[i])
+                    i += 1
+                snippets.append("\n".join(buf))
+        i += 1
+    return snippets
+
+
+def preflight_spec(
+    *,
+    ref: str,
+    cwd: Path | None = None,
+    snippet_text: str | None = None,
+    probe: dict[str, Any] | None = None,
+    require_cold_review: bool = False,
+    cold_review_status: str = "",
+    spec_root: Path | None = None,
+    brain_root: Path | None = None,
+    home: Path | None = None,
+    project: str | None = None,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Run deterministic 5-point finalization preflight shared by grill, rework, detail-done, and to-spec."""
+    info, err = resolve_spec(
+        ref, spec_root=spec_root, brain_root=brain_root, home=home, cwd=cwd, project=project
+    )
+    if err is not None or info is None:
+        return None, err
+
+    target_path = Path(str(info["path"])).resolve()
+    raw_text = target_path.read_text(encoding="utf-8", errors="replace")
+    human_zone, _, _ = split_human_and_footer(raw_text)
+    kind = str(info.get("kind") or "spec")
+    is_detail = kind == "detail"
+
+    blockers: list[dict[str, str]] = []
+    warnings: list[str] = []
+
+    # 1. Unresolved questions, TODOs, draft details (main only), and template placeholders
+    if int(info.get("unresolved_questions") or 0) > 0:
+        blockers.append({
+            "code": "UNRESOLVED_QUESTIONS",
+            "message": f"Found {info['unresolved_questions']} unresolved > [!QUESTION] annotation(s).",
+            "fix": "Resolve and remove all > [!QUESTION] blocks before finalization.",
+        })
+    if int(info.get("unresolved_todos") or 0) > 0:
+        blockers.append({
+            "code": "UNRESOLVED_TODOS",
+            "message": f"Found {info['unresolved_todos']} unresolved TODO: item(s).",
+            "fix": "Replace every list-leading TODO: item with concrete content before finalization.",
+        })
+    if not is_detail and info.get("draft_details"):
+        topics = ", ".join(str(d.get("topic") or "") for d in info["draft_details"])
+        blockers.append({
+            "code": "DRAFT_DETAILS",
+            "message": f"Found unfinalized draft detail page(s): {topics}.",
+            "fix": "Finalize every detail page via 'detail-done' before finalizing the main Spec.",
+        })
+
+    non_fenced_human: list[str] = []
+    in_fence = False
+    for line in human_zone.splitlines():
+        s = line.strip()
+        if s.startswith(("```", "~~~")):
+            in_fence = not in_fence
+            continue
+        if not in_fence:
+            non_fenced_human.append(line)
+
+    # Scan placeholders in human_zone (excluding header comments)
+    for line in non_fenced_human:
+        if line.lstrip().startswith("<!--"):
+            continue
+        for pat in TEMPLATE_PLACEHOLDER_PATTERNS:
+            if pat in line:
+                blockers.append({
+                    "code": "TEMPLATE_PLACEHOLDER",
+                    "message": f"Template placeholder '{pat}' still remains in '{target_path.name}'.",
+                    "fix": "Replace all template placeholders with concrete decisions before finalization.",
+                })
+                break
+
+    sections = _extract_sections(human_zone.splitlines())
+    is_to_spec = "## 1. 目标与范围" in sections
+
+    if is_detail:
+        required_secs = ("## 承接主 Spec 边界", "## 细化场景与行为")
+    elif is_to_spec:
+        required_secs = ("## 1. 目标与范围", "## 4. 输入资料与预期产出", "## 5. 验收与独立审校标准")
+    else:
+        required_secs = ("## 背景与痛点", "## 期望行为与场景")
+
+    for req_sec in required_secs:
+        if req_sec not in sections or not _section_has_substance(sections[req_sec]):
+            blockers.append({
+                "code": "MISSING_REQUIRED_SECTION",
+                "message": f"Required section '{req_sec}' is missing or empty.",
+                "fix": f"Fill substantive content under '{req_sec}' before finalization.",
+            })
+
+    if not is_detail and not is_to_spec:
+        # Co-authored living Spec must include ## Agent 执行契约 when finalized under schema=2
+        if info.get("schema") == CURRENT_SPEC_SCHEMA and "## Agent 执行契约" not in sections:
+            blockers.append({
+                "code": "MISSING_EXEC_CONTRACT",
+                "message": "Living engineering Spec is missing '## Agent 执行契约' at finalization.",
+                "fix": "Append '## Agent 执行契约' below human prose before recording status=ready.",
+            })
+
+    # 2. Spec hygiene: zero emoji; for living Spec & detail, zero source path leaks in human prose & halfwidth punct
+    for idx, line in enumerate(non_fenced_human, 1):
+        if EMOJI_RE.search(line):
+            blockers.append({
+                "code": "SPEC_EMOJI",
+                "message": f"Emoji detected in '{target_path.name}' (human zone).",
+                "fix": "Remove all emoji characters from the Spec.",
+            })
+            break
+
+    if not is_to_spec:
+        cur_sec = "__preamble__"
+        in_f = False
+        leak_hit = ""
+        fw_hit = ""
+        for line in human_zone.splitlines():
+            s = line.strip()
+            if s.startswith(("```", "~~~")):
+                in_f = not in_f
+                continue
+            if in_f:
+                continue
+            if s.startswith("## "):
+                cur_sec = s
+                continue
+            if cur_sec in ("## Agent 执行契约", "## 参考资料"):
+                continue
+            if s.startswith("<!--") or TOP_STATUS_RE.match(s):
+                continue
+            if not leak_hit:
+                m = SOURCE_PATH_LEAK_RE.search(line)
+                if m:
+                    leak_hit = m.group(0).strip()
+            if not fw_hit and FULLWIDTH_PUNCT_RE.search(line):
+                fw_hit = FULLWIDTH_PUNCT_RE.search(line).group(0)  # type: ignore[union-attr]
+        if leak_hit:
+            blockers.append({
+                "code": "SOURCE_PATH_LEAK",
+                "message": f"Source path '{leak_hit}' leaked into human co-editing section '{cur_sec}'.",
+                "fix": "Keep concrete source paths strictly inside '## Agent 执行契约' or '## 参考资料'.",
+            })
+        if fw_hit:
+            blockers.append({
+                "code": "SPEC_FULLWIDTH_PUNCT",
+                "message": f"Fullwidth punctuation '{fw_hit}' found in living Spec/detail prose.",
+                "fix": "Use halfwidth ASCII punctuation throughout living Spec prose.",
+            })
+
+    # 3. Proposed template snippet phrase check (scoped to explicit snippet(s), never raw human draft)
+    eff_cwd = (cwd or Path.cwd()).expanduser().resolve()
+    snippets_to_check: list[str] = []
+    if snippet_text and snippet_text.strip():
+        snippets_to_check.append(snippet_text)
+    snippets_to_check.extend(_extract_marked_snippets(raw_text))
+    snippet_reports: list[dict[str, Any]] = []
+    for snip in snippets_to_check:
+        rep = check_template_snippet(eff_cwd, snip)
+        snippet_reports.append(rep)
+        if rep["status"] != "PASS":
+            blockers.append({
+                "code": "SNIPPET_RULE_VIOLATION",
+                "message": f"Proposed template snippet violates target repository rules: {rep['violations'][:5]}",
+                "fix": rep.get("fix") or "Fix repository phrasing violations in the proposed template snippet.",
+            })
+
+    # 4 & 5. Probe-driven downstream reference scan, >=3 core files cold review trigger, and hard limit check
+    core_file_count = 0
+    needs_cold_review = False
+    downstream_scan_status = "PENDING_VERIFICATION"
+    downstream_report: dict[str, Any] | None = None
+
+    if isinstance(probe, dict):
+        cand_files = [str(x).strip() for x in (probe.get("candidate_files") or []) if str(x).strip()]
+        markers = [str(x).strip() for x in (probe.get("symbols_or_markers") or []) if str(x).strip()]
+        core_file_count = len(set(cand_files))
+        needs_cold_review = bool(
+            core_file_count >= 3
+            or probe.get("cross_module")
+            or probe.get("new_protocol_or_marker")
+            or probe.get("public_contract_change")
+        )
+        if cand_files or markers:
+            downstream_report = _scan_downstream_markers(eff_cwd, markers, cand_files)
+            downstream_scan_status = "SCANNED"
+            if downstream_report["unlisted_downstream_files"]:
+                warnings.append(
+                    "Downstream marker scan found references outside candidate_files: "
+                    + ", ".join(downstream_report["unlisted_downstream_files"][:10])
+                )
+        else:
+            warnings.append("Probe input has empty candidate_files/symbols_or_markers; downstream scan stays PENDING_VERIFICATION.")
+
+        # 5. Hard numeric limits: external_limit requires verified source & variants_checked
+        for lim in (probe.get("hard_limits") or []):
+            if not isinstance(lim, dict):
+                continue
+            l_kind = str(lim.get("kind") or "").strip().lower()
+            l_name = str(lim.get("name") or "unnamed_limit").strip()
+            if l_kind == "external_limit":
+                src = str(lim.get("source") or "").strip()
+                if not src or lim.get("variants_checked") is False:
+                    blockers.append({
+                        "code": "UNVERIFIED_EXTERNAL_LIMIT",
+                        "message": f"External hard limit '{l_name}' lacks verified source or full sibling-variant comparison.",
+                        "fix": f"Verify '{l_name}' against authoritative source/runtime probe across all sibling variants, or mark as project_budget if self-chosen.",
+                    })
+    else:
+        if not is_detail:
+            warnings.append("No probe input supplied; downstream reference scan is marked PENDING_VERIFICATION.")
+
+    if needs_cold_review and require_cold_review:
+        cr = cold_review_status.strip().lower()
+        if cr != "pass":
+            blockers.append({
+                "code": "COLD_REVIEW_REQUIRED" if not cr else "COLD_REVIEW_INCOMPLETE",
+                "message": (
+                    f"Spec triggers independent cold-eye pre-review (core_files={core_file_count}); "
+                    f"cold_review_status='{cr or 'missing'}' cannot auto-pass."
+                ),
+                "fix": "Run a clean read-only independent pre-review against the current Spec version and resolve all blocking findings.",
+            })
+
+    fp = compute_detail_fingerprint(target_path) if is_detail else compute_spec_fingerprint(target_path)
+    status_out = "PASS" if not blockers else "BLOCKED"
+    result = {
+        "status": status_out,
+        "kind": kind,
+        "spec_id": info.get("spec_id", ""),
+        "path": str(target_path),
+        "fingerprint": fp,
+        "core_file_count": core_file_count,
+        "needs_cold_review": needs_cold_review,
+        "downstream_scan_status": downstream_scan_status,
+        "downstream_scan": downstream_report,
+        "snippet_checks": snippet_reports,
+        "blockers": blockers,
+        "warnings": warnings,
+    }
+    if blockers:
+        result["fix"] = "Resolve all reported preflight blockers and re-run preflight before finalization."
+    return result, None
+
+
 def record_entry(
     *,
     ref: str,
@@ -1711,9 +2290,14 @@ def record_entry(
     reviewed_sha: str = "",
     shipped: str = "",
     note: str = "",
+    deferred: str = "",
     status: str | None = None,
     session_id: str | None = None,
     extra_sessions: list[str] | None = None,
+    probe: dict[str, Any] | None = None,
+    snippet_text: str | None = None,
+    require_cold_review: bool = False,
+    cold_review_status: str = "",
     spec_root: Path | None = None,
     brain_root: Path | None = None,
     home: Path | None = None,
@@ -1771,6 +2355,76 @@ def record_entry(
         elif stage == "run" and reviewed_sha.strip():
             eff_status = "reviewed"
 
+    is_v2_schema = str(info.get("schema") or "") == CURRENT_SPEC_SCHEMA
+    current_fp = compute_spec_fingerprint(spec_path)
+    locked_fp = str(info.get("locked_fp") or "")
+    entry_fp = ""
+    meta_updates: dict[str, Any] = {}
+
+    # Shared finalization preflight gate whenever transitioning to ready (fails without mutating file)
+    if eff_status == "ready":
+        pf_res, pf_err = preflight_spec(
+            ref=str(spec_path),
+            cwd=cwd,
+            snippet_text=snippet_text,
+            probe=probe,
+            require_cold_review=require_cold_review,
+            cold_review_status=cold_review_status,
+            spec_root=spec_root,
+            brain_root=brain_root,
+            home=home,
+            project=project,
+        )
+        if pf_err is not None:
+            return None, pf_err
+        if pf_res is not None and pf_res.get("status") != "PASS":
+            return None, {
+                "error": "Spec failed finalization preflight; original file and status were preserved.",
+                "code": "FINALIZE_PREFLIGHT_FAILED",
+                "blockers": pf_res.get("blockers", []),
+                "warnings": pf_res.get("warnings", []),
+                "fix": "Resolve all preflight blockers and re-run record --status ready.",
+            }
+        entry_fp = current_fp
+        meta_updates["status"] = "ready"
+        meta_updates["fp"] = current_fp
+    elif reviewed_sha.strip() or eff_status == "reviewed":
+        if is_v2_schema:
+            if str(info.get("status") or "") == "draft" or not locked_fp:
+                return None, {
+                    "error": (
+                        "unfinalized_spec: cannot record reviewed SHA or status on a draft/unfinalized v2 Spec."
+                    ),
+                    "code": "UNFINALIZED_SPEC",
+                    "fix": "Finalize the Spec first via 'preflight' and 'record --stage grill --status ready'.",
+                }
+            if current_fp != locked_fp:
+                return None, {
+                    "error": (
+                        f"spec_modified_after_finalize: current content fingerprint ({current_fp}) differs from "
+                        f"finalized fingerprint ({locked_fp})."
+                    ),
+                    "code": "SPEC_MODIFIED_AFTER_FINALIZE",
+                    "fix": "Re-run finalization preflight and 'record --stage rework --status ready' before recording a review.",
+                }
+        entry_fp = current_fp
+        if eff_status:
+            meta_updates["status"] = eff_status
+    elif stage == "ship":
+        if is_v2_schema and info.get("review_stale"):
+            return None, {
+                "error": (
+                    f"stale_review_after_spec_change: Spec or details changed after review "
+                    f"'{info.get('stale_reviewed_sha')}'."
+                ),
+                "code": "STALE_REVIEW_AFTER_SPEC_CHANGE",
+                "fix": "Re-verify the Spec changes with a fresh review before recording ship.",
+            }
+        if eff_status:
+            meta_updates["status"] = eff_status
+    elif eff_status:
+        meta_updates["status"] = eff_status
+
     callout = (
         _status_callout_for(eff_status, branch=branch.strip(), reviewed_sha=reviewed_sha.strip(), shipped=shipped.strip())
         if eff_status
@@ -1788,7 +2442,7 @@ def record_entry(
     updated_human = update_human_header_and_status(
         human_zone,
         add_sessions=sessions_to_add or None,
-        meta_updates={"status": eff_status} if eff_status else None,
+        meta_updates=meta_updates or None,
         new_status_callout=callout,
     )
 
@@ -1799,6 +2453,8 @@ def record_entry(
         branch=branch.strip(),
         reviewed=reviewed_sha.strip(),
         shipped=shipped.strip(),
+        fp=entry_fp,
+        deferred=deferred.strip(),
         note=note.strip(),
     )
     parsed["entries"].append({"raw": entry_line})
@@ -1813,6 +2469,8 @@ def record_entry(
         "path": str(spec_path),
         "stage": stage,
         "spec_status": updated_info.get("status", ""),
+        "fingerprint": updated_info.get("fingerprint", ""),
+        "locked_fp": updated_info.get("locked_fp", ""),
         "reviewed_sha": updated_info.get("reviewed_sha", ""),
         "shipped_ref": updated_info.get("shipped_ref", ""),
         "source_sessions": updated_info.get("source_sessions", []),
@@ -2011,13 +2669,38 @@ def main(argv: list[str] | None = None) -> int:
     p_rec.add_argument("--reviewed-sha", default="", help="Blind-reviewed commit SHA.")
     p_rec.add_argument("--shipped", default="", help="Shipped commit SHA, tag, or PR link.")
     p_rec.add_argument("--note", default="", help="Concise one-line handoff note.")
+    p_rec.add_argument("--deferred", default="", help="Optional deferred exemptions summary to carry into ship preflight.")
     p_rec.add_argument("--status", choices=VALID_STATUSES, default="", help="Optional explicit lifecycle status.")
+    p_rec.add_argument("--probe-file", default="", help="Optional probe JSON file for finalization preflight.")
+    p_rec.add_argument("--snippet-file", default="", help="Optional proposed template snippet file for preflight.")
+    p_rec.add_argument("--require-cold-review", action="store_true", help="Enforce cold-review gate when triggered.")
+    p_rec.add_argument("--cold-review-status", default="", help="Result of independent cold-eye pre-review (pass/fail/timeout).")
     p_rec.add_argument("--session-id", default="", help="Override current conversation UUID.")
     p_rec.add_argument("--extra-sessions", default="", help="Comma-separated upstream UUIDs (e.g. from checkpoint).")
     p_rec.add_argument("--cwd", default=".", help="Working directory for project disambiguation.")
     p_rec.add_argument("--project", default="", help="Optional project name.")
     p_rec.add_argument("--spec-root", default="", help="Override centralized Spec root.")
     p_rec.add_argument("--brain-root", default="", help="Optional explicit brain dir.")
+
+    # preflight
+    p_pf = sub.add_parser("preflight", help="Run shared deterministic 5-point finalization preflight.")
+    p_pf.add_argument("--ref", required=True, help="Target Spec or detail ref.")
+    p_pf.add_argument("--cwd", default=".", help="Target repository directory for rule/downstream checks.")
+    p_pf.add_argument("--project", default="", help="Optional project name.")
+    p_pf.add_argument("--spec-root", default="", help="Override centralized Spec root.")
+    p_pf.add_argument("--brain-root", default="", help="Optional explicit brain dir.")
+    p_pf.add_argument("--probe-file", default="", help="Optional JSON probe file (candidate_files, symbols_or_markers, hard_limits).")
+    p_pf.add_argument("--probe-json", default="", help="Optional inline JSON probe payload.")
+    p_pf.add_argument("--snippet-file", default="", help="Optional proposed template snippet file.")
+    p_pf.add_argument("--snippet", default="", help="Optional inline proposed template snippet.")
+    p_pf.add_argument("--require-cold-review", action="store_true", help="Block if cold-eye pre-review is required and not pass.")
+    p_pf.add_argument("--cold-review-status", default="", help="Status of cold-eye pre-review (pass/fail/timeout).")
+
+    # check-snippet
+    p_cs = sub.add_parser("check-snippet", help="Pre-check a proposed template snippet against target repo phrasing rules.")
+    p_cs.add_argument("--cwd", default=".", help="Target repository directory.")
+    p_cs.add_argument("--file", dest="snippet_file", default="", help="Snippet file path.")
+    p_cs.add_argument("--text", default="", help="Inline snippet text.")
 
     # list
     p_list = sub.add_parser("list", help="List Specs in the centralized hub.")
@@ -2122,6 +2805,20 @@ def main(argv: list[str] | None = None) -> int:
                 project=args.project.strip() or None,
             )
         elif args.command == "record":
+            probe_data: dict[str, Any] | None = None
+            if args.probe_file.strip():
+                try:
+                    loaded_probe = json.loads(Path(args.probe_file).read_text(encoding="utf-8"))
+                    if not isinstance(loaded_probe, dict):
+                        raise ValueError("probe payload must be a JSON object")
+                    probe_data = loaded_probe
+                except (json.JSONDecodeError, ValueError) as exc:
+                    return _fail({
+                        "error": f"invalid --probe-file JSON: {exc}",
+                        "code": "INVALID_PROBE_JSON",
+                        "fix": "Pass a valid JSON object file to --probe-file.",
+                    })
+            snip_text = Path(args.snippet_file).read_text(encoding="utf-8") if args.snippet_file.strip() else None
             res, err = record_entry(
                 ref=args.ref,
                 stage=args.stage,
@@ -2129,14 +2826,73 @@ def main(argv: list[str] | None = None) -> int:
                 reviewed_sha=args.reviewed_sha,
                 shipped=args.shipped,
                 note=args.note,
+                deferred=args.deferred,
                 status=args.status.strip() or None,
                 session_id=args.session_id.strip() or None,
                 extra_sessions=_parse_extra_sessions(args.extra_sessions),
+                probe=probe_data,
+                snippet_text=snip_text,
+                require_cold_review=args.require_cold_review,
+                cold_review_status=args.cold_review_status,
                 spec_root=_opt_path(args.spec_root),
                 brain_root=_opt_path(args.brain_root),
                 cwd=Path(args.cwd),
                 project=args.project.strip() or None,
             )
+        elif args.command == "preflight":
+            probe_data = None
+            if args.probe_file.strip():
+                try:
+                    loaded_probe = json.loads(Path(args.probe_file).read_text(encoding="utf-8"))
+                    if not isinstance(loaded_probe, dict):
+                        raise ValueError("probe payload must be a JSON object")
+                    probe_data = loaded_probe
+                except (json.JSONDecodeError, ValueError) as exc:
+                    return _fail({
+                        "error": f"invalid --probe-file JSON: {exc}",
+                        "code": "INVALID_PROBE_JSON",
+                        "fix": "Pass a valid JSON object file to --probe-file.",
+                    })
+            elif args.probe_json.strip():
+                try:
+                    loaded_probe = json.loads(args.probe_json)
+                    if not isinstance(loaded_probe, dict):
+                        raise ValueError("probe payload must be a JSON object")
+                    probe_data = loaded_probe
+                except (json.JSONDecodeError, ValueError) as exc:
+                    return _fail({
+                        "error": f"invalid --probe-json: {exc}",
+                        "code": "INVALID_PROBE_JSON",
+                        "fix": "Pass a valid JSON object string to --probe-json.",
+                    })
+            snip_text = (
+                Path(args.snippet_file).read_text(encoding="utf-8")
+                if args.snippet_file.strip()
+                else (args.snippet if args.snippet.strip() else None)
+            )
+            res, err = preflight_spec(
+                ref=args.ref,
+                cwd=Path(args.cwd),
+                snippet_text=snip_text,
+                probe=probe_data,
+                require_cold_review=args.require_cold_review,
+                cold_review_status=args.cold_review_status,
+                spec_root=_opt_path(args.spec_root),
+                brain_root=_opt_path(args.brain_root),
+                project=args.project.strip() or None,
+            )
+            if err is None and res is not None and res.get("status") != "PASS":
+                return _fail(res)
+        elif args.command == "check-snippet":
+            snip_text = (
+                Path(args.snippet_file).read_text(encoding="utf-8")
+                if args.snippet_file.strip()
+                else args.text
+            )
+            res = check_template_snippet(Path(args.cwd), snip_text)
+            err = None
+            if res.get("status") != "PASS":
+                return _fail(res)
         elif args.command == "list":
             res = list_specs(
                 cwd=Path(args.cwd),
